@@ -2152,19 +2152,7 @@
             if (!autoImprimir) { colaComanda.clear(); colaTickets.clear(); }
             pintarAutoprint();
             mostrarToast(autoImprimir ? '🖨️ La comanda se imprime sola en este equipo' : '🖨️ Impresión automática apagada en este equipo');
-            if (autoImprimir) { encolarComandasPendientes(); procesarColaComandas(); }
         });
-        function encolarComandasPendientes() {
-            if (esDelivery || esCamarero) return;
-            pedidos.forEach(p => {
-                // Explicit false is a durable request from IA. Undefined keeps
-                // the existing web flow: never replay old orders on startup.
-                const pendiente = p.comandaImpresa === false || (vistos !== null && !vistos.has(p.id));
-                if (pendiente && !p.comandaImpresa && !['cancelado', 'archivado'].includes(p.estado) && !colaComanda.has(p.id)) {
-                    colaComanda.set(p.id, Date.now());
-                }
-            });
-        }
         async function procesarColaComandas() {
             if (!autoImprimir || esDelivery) { colaComanda.clear(); return; }
             if (procesandoComandas) return;
@@ -2181,7 +2169,7 @@
                         ganado = await runTransaction(db, async (tx) => {
                             const r = doc(db, 'pedidos', id);
                             const d = await tx.get(r);
-                            if (!d.exists() || d.data().comandaImpresa || ['cancelado', 'archivado'].includes(d.data().estado)) return false;
+                            if (!d.exists() || d.data().comandaImpresa) return false;
                             tx.update(r, { comandaImpresa: true });
                             numero = d.data().numero || numero;
                             return true;
@@ -2236,7 +2224,9 @@
                 $('aviso-error').classList.add('hidden');
                 pedidos = snap.docs.map(d => ({ id: d.id, ...d.data({ serverTimestamps: 'estimate' }) })).filter(p => p.estado !== 'archivado').sort((a, b) => creadoMs(b) - creadoMs(a));
 
-                encolarComandasPendientes();
+                if (vistos !== null && !esDelivery && !esCamarero) {
+                    pedidos.forEach(x => { if (!vistos.has(x.id) && !x.comandaImpresa && x.estado !== 'cancelado' && x.estado !== 'archivado') colaComanda.set(x.id, Date.now()); });
+                }
                 const pagadosAhora = new Set(pedidos.filter(x => x.pagado).map(x => x.id));
                 if (ticketsVistos !== null && !esDelivery && !esCamarero && autoImprimir) {
                     pedidos.forEach(x => {

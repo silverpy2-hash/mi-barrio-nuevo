@@ -19,12 +19,6 @@ cocina ni impresión.
 6. Al confirmar se usa `guardarNuevo()`: numeración, memoria de clientes,
    snapshot comercial y comanda siguen exactamente el flujo actual.
 
-Las nuevas altas IA dejan `comandaImpresa: false` explícito. El panel principal
-con **Auto ON** recupera esa comanda pendiente incluso al abrirse o al activar
-Auto, y reclama `comandaImpresa: true` con la transacción existente antes de
-imprimir. No se cambia `origen: panel` ni se activa impresión local en el TPV
-celular/extensión. No se vuelven a imprimir pedidos históricos sin esa marca.
-
 Si la IA falla, el botón no aparece o el endpoint no responde, el alta manual
 sigue funcionando igual. `ia.js` se carga con `import()` diferido.
 

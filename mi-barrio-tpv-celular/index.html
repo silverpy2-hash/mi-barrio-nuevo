@@ -3119,7 +3119,6 @@
             nuevo.sabores = []; nuevo.borde = false; nuevo.pizzas = []; nuevo.extras = {}; nuevo.pago = ''; nuevo.envio = 0; nuevo.agregarA = null;
             nuevo.distanciaKm = null; nuevo.deliveryFuera = false; nuevo.envioManual = false;
             nuevo.mesa = null; nuevo.entrada = 'nuevo';
-            nuevo.comandaPendienteIA = false;
             deliveryNuevoSeq++;
             clearTimeout(deliveryNuevoTimer);
         }
@@ -3214,8 +3213,6 @@
             };
             if (n.entrada === 'entregado') datos.estadoActualizado = serverTimestamp();
             if (datos.pagado) datos.cobradoEn = serverTimestamp();
-            // Explicit pending claim for the MAIN TPV, never local printing.
-            if (n.comandaPendienteIA) datos.comandaImpresa = false;
 
             const ref = doc(collection(db, 'pedidos'));
             propios.add(ref.id);
@@ -5095,7 +5092,6 @@ $('cfg-vista').addEventListener('click', (e) => {
 
             nuevo.agregarA = null;
             nuevo.tipo = draft.tipo;
-            nuevo.comandaPendienteIA = true;
             nuevo.mesa = draft.tipo === 'local' ? draft.mesa : null;
             nuevo.tamano = draft.pizzas.length ? draft.pizzas[0].tamano : Object.keys(MENU.tamanos)[0];
             nuevo.sabores = [];
