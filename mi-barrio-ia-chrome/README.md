@@ -21,8 +21,10 @@ No requiere Chrome Web Store, ZIP, instalación de Node ni compilar archivos.
 Conservá la carpeta instalada; para actualizar archivos usá **Recargar** en
 `chrome://extensions`. El botón ↻ del panel **Actualizar** recarga la página.
 **Limpiar** descarta texto, capturas, borrador y respuesta sin tocar pedidos ni
-el contador de consumo. Versión 1.0.3: Chrome puede solicitar el permiso de
-pestañas solo para habilitar el panel según la URL, nunca para leer conversaciones.
+el contador de consumo. Versión 1.0.4: desde el mismo campo podés cobrar, cambiar
+estados, cancelar, consultar deudas y solicitar tickets/comandas. Chrome puede
+solicitar el permiso de pestañas solo para habilitar el panel según la URL, nunca
+para leer conversaciones.
 
 ## Acceso, dictado y privacidad
 

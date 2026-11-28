@@ -26,6 +26,27 @@ cocina ni impresión.
    snapshot comercial y comanda siguen exactamente el flujo actual. Aparece
    **Pedido confirmado** y la respuesta se conserva hasta tocar **Limpiar**.
 
+## Gestión de pedidos (1.0.4)
+
+Desde el mismo campo se pueden ejecutar órdenes sobre pedidos existentes, sin
+confirmación adicional cuando la instrucción es clara: cobrar (efectivo,
+transferencia o POS), preparación, en camino, entregado, entregado y cobrado,
+cancelar, consultar activos/pendientes/deuda, ticket y comanda. Ejemplos:
+«Mesa 1 cobrar en efectivo», «Luján en camino», «Cancelar pedido 25»,
+«Cuánto debe la mesa 1», «Todos los delivery en camino». Solo se pregunta si
+falta el medio de pago o hay varias coincidencias posibles.
+
+Las órdenes simples se resuelven en el navegador (`ia-operaciones.js`) sin
+consultar ni consumir tokens. Las ambiguas se envían a Claude con una lista
+compacta de hasta 12 pedidos (id, número, cliente, mesa, tipo, estado, pagado y
+total; **sin teléfonos ni direcciones**). La ejecución usa las mismas
+transacciones y transiciones del TPV: `buildPaymentPlan` revalida el documento
+fresco para evitar cobros duplicados y el alta de un cobro deja
+`ticketImpreso: false` para que la PC principal reclame e imprima el ticket.
+La impresión local sigue desactivada en celular/extensión; las comandas se
+piden con `comandaImpresa: false`. La respuesta informa cada operación lograda
+y cada fallo por separado.
+
 Las nuevas altas IA dejan `comandaImpresa: false` explícito. El panel principal
 con **Auto ON** recupera esa comanda pendiente incluso al abrirse o al activar
 Auto, y reclama `comandaImpresa: true` con la transacción existente antes de
@@ -45,8 +66,9 @@ sigue funcionando igual. `ia.js` se carga con `import()` diferido.
 - El navegador envía únicamente:
   - el catálogo compacto (ids, nombres, límites; **sin precios**),
   - el borrador actual (**sin el teléfono guardado del cliente**),
-  - la última instrucción, las mesas disponibles y hasta dos imágenes JPEG
-    comprimidas (máx. 600 KB cada una), que no se guardan en el servidor.
+  - la última instrucción, las mesas disponibles, hasta 12 pedidos compactos
+    (sin teléfonos ni direcciones) y hasta dos imágenes JPEG comprimidas
+    (máx. 600 KB cada una), que no se guardan en el servidor.
 - **Nunca** se envía la base de clientes ni el historial de conversación. Las
   capturas las pega manualmente el cajero; no se accede a WhatsApp ni al
   portapapeles sin una acción explícita.

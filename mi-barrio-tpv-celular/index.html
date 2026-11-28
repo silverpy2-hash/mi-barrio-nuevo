@@ -2517,6 +2517,110 @@
             }
         }
 
+        // ===== Mi Barrio IA: adaptador de operaciones sobre funciones existentes =====
+        function etiquetaPedido(p) { return (p.numero ? numeroCorto(p) : (p.cliente?.nombre || 'pedido')); }
+        function resolverPedidosIA(ids = []) {
+            const selected = new Set(ids.map(id => String(id)));
+            return pedidos.filter(p => selected.has(String(p.id)) ||
+                (p.numero && (selected.has('numero:' + p.numero) || selected.has(String(p.numero)))));
+        }
+        async function transicionIA(id, estado) {
+            const ref = doc(db, 'pedidos', id);
+            const actual = await runTransaction(db, async (tx) => {
+                const d = await tx.get(ref);
+                const p = { id: d.id, ...d.data() };
+                const desde = estadoDe(p);
+                if (!(TRANSICIONES[desde] || []).includes(estado)) return null;
+                tx.update(ref, { estado, estadoActualizado: serverTimestamp() });
+                return p;
+            });
+            return actual;
+        }
+        async function cobrarIA(p, metodo, marcarEntregado = false) {
+            const uidTx = (auth.currentUser && auth.currentUser.uid) || usuarioUid;
+            if (!isAdminUid(uidTx)) return { ok: false, reason: 'not-admin' };
+            let plan = null;
+            await runTransaction(db, async (tx) => {
+                const ref = doc(db, 'pedidos', p.id);
+                const d = await tx.get(ref);
+                if (!d.exists()) { const e = new Error('El pedido ya no existe.'); e.code = 'not-found'; throw e; }
+                plan = buildPaymentPlan({ cur: d.data(), metodo, isAdmin: true });
+                if (!plan.ok) { const e = new Error(plan.reason); e.code = plan.reason; throw e; }
+                const update = { ...plan.update, cobradoEn: serverTimestamp() };
+                if (marcarEntregado && TRANSICIONES.en_camino?.includes('entregado')) update.estado = 'entregado';
+                tx.update(ref, update);
+            });
+            // Ticket remoto: la PC principal lo reclama y lo imprime; nunca desde acá.
+            let ticketPendiente = true;
+            try { await updateDoc(doc(db, 'pedidos', p.id), { ticketImpreso: false }); }
+            catch (e) { ticketPendiente = false; }
+            return { ok: true, total: plan.total, vuelto: plan.vuelto, ticketPendiente };
+        }
+        async function operacionTicketIA(p, tipo) {
+            if (tipo === 'ticket') await updateDoc(doc(db, 'pedidos', p.id), { ticketImpreso: false });
+            else await updateDoc(doc(db, 'pedidos', p.id), { comandaImpresa: false });
+            return { ok: true, pendiente: true };
+        }
+        async function ejecutarOperacionesIA(operaciones) {
+            if (esDelivery || esCamarero) return { ok: false, mensaje: 'Esta pantalla no puede modificar pedidos.' };
+            const hechos = [], fallidos = [];
+            for (const op of operaciones) {
+                const objetivos = resolverPedidosIA(op.ids);
+                if (!objetivos.length && !['consultar_activos', 'consultar_pendientes'].includes(op.tipo)) {
+                    fallidos.push('no encontré pedidos para esa instrucción');
+                    continue;
+                }
+                try {
+                    if (op.tipo === 'consultar_activos') {
+                        const lista = pedidos.filter(p => ACTIVOS.includes(estadoDe(p)));
+                        hechos.push(lista.length ? `${lista.length} pedido(s) activos: ` + lista.map(p => etiquetaPedido(p)).join(', ') : 'No hay pedidos activos.');
+                    } else if (op.tipo === 'consultar_pendientes') {
+                        const lista = pedidos.filter(p => p.pagado !== true && !['cancelado', 'entregado'].includes(estadoDe(p)));
+                        hechos.push(lista.length ? `${lista.length} pedido(s) pendientes: ` + lista.map(p => etiquetaPedido(p) + ' ' + gs(Number(p.total || 0))).join(', ') : 'No hay pedidos pendientes de cobro.');
+                    } else if (op.tipo === 'consultar_deuda') {
+                        for (const p of objetivos) if (p.pagado !== true) hechos.push(etiquetaPedido(p) + ' debe ' + gs(Number(p.total || 0)));
+                        if (!hechos.length) hechos.push('No hay deuda pendiente para esa consulta.');
+                    } else if (op.tipo === 'cobrar' || op.tipo === 'entregado_cobrado') {
+                        const pendientes = objetivos.filter(p => p.pagado !== true && !['cancelado', 'archivado'].includes(estadoDe(p)));
+                        const yaCobrados = objetivos.length - pendientes.length;
+                        if (yaCobrados) hechos.push(yaCobrados + ' ya cobrado(s), sin duplicar');
+                        for (const p of pendientes) {
+                            const r = await cobrarIA(p, op.metodo, op.tipo === 'entregado_cobrado');
+                            if (!r.ok) {
+                                if (r.reason === 'already-paid' && op.tipo === 'entregado_cobrado' && await transicionIA(p.id, 'entregado')) {
+                                    hechos.push(etiquetaPedido(p) + ' ya cobrado, marcado entregado');
+                                } else {
+                                    fallidos.push(etiquetaPedido(p) + ': ' + (r.reason || 'no se pudo cobrar'));
+                                }
+                            } else {
+                                hechos.push(etiquetaPedido(p) + ' cobrado' + (r.ticketPendiente
+                                    ? ' · ticket en cola de impresión'
+                                    : ' · NO se pudo marcar el ticket para impresión remota'));
+                            }
+                        }
+                        if (yaCobrados && !pendientes.length && !fallidos.length) hechos.push('No había nada nuevo por cobrar.');
+                    } else if (op.tipo === 'cancelar' || op.tipo === 'preparacion' || op.tipo === 'en_camino' || op.tipo === 'entregado') {
+                        const estado = op.tipo === 'preparacion' ? 'preparacion' : op.tipo === 'en_camino' ? 'en_camino' : op.tipo === 'cancelar' ? 'cancelado' : 'entregado';
+                        for (const p of objetivos) {
+                            const ok = await transicionIA(p.id, estado);
+                            if (!ok) fallidos.push(etiquetaPedido(p) + ': estado no válido para ' + estado);
+                            else hechos.push(etiquetaPedido(p) + ' ' + (estado === 'cancelado' ? 'cancelado' : estado.replace('_', ' ')));
+                        }
+                    } else if (op.tipo === 'ticket' || op.tipo === 'comanda') {
+                        for (const p of objetivos) {
+                            const r = await operacionTicketIA(p, op.tipo);
+                            if (r.ok) hechos.push((op.tipo === 'ticket' ? 'Ticket de ' : 'Comanda de ') + etiquetaPedido(p) + ' en cola de impresión.');
+                            else fallidos.push(etiquetaPedido(p) + ': no se pudo solicitar la impresión');
+                        }
+                    }
+                } catch (e) {
+                    fallidos.push(e.code === 'already-paid' ? 'ya estaba cobrado' : (e.message || 'falló'));
+                }
+            }
+            const mensaje = [hechos.join(' · '), fallidos.length ? 'No se pudo: ' + fallidos.join(' · ') : ''].filter(Boolean).join(' ');
+            return { ok: !fallidos.length, mensaje: mensaje || 'Operación completada.' };
+        }
+
         async function cambiarPago(id, pago) {
             if (esDelivery || esCamarero) return;
             try {
@@ -5181,6 +5285,8 @@ $('cfg-vista').addEventListener('click', (e) => {
                     tramos: tramosDelivery,
                     mesas: () => mesas,
                     clientes: () => clientesMem,
+                    pedidos: () => pedidos,
+                    ejecutarOperaciones: ejecutarOperacionesIA,
                     tipos: () => TIPOS,
                     pagos: () => PAGOS,
                     esc,

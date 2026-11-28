@@ -1,16 +1,18 @@
-// Mi Barrio IA - mobile TPV assistant (order creation only).
+// Mi Barrio IA - mobile TPV assistant.
 //
 // This module NEVER writes Firestore directly and NEVER re-implements pricing.
 // It builds a compact product catalog, asks the serverless endpoint to interpret
 // natural language, validates the structured draft against the LIVE menu, computes
 // prices with the existing TPV helpers, shows a full preview and delegates the
-// final save to the current manual-order function.
+// final save to the current manual-order function. Management commands are parsed
+// locally when possible and delegated through context.ejecutarOperaciones.
 //
 // If this module fails to load or the API is unavailable, the manual TPV keeps
 // working unchanged.
 
 import { IA_MAX_IMAGES, compressClipboardImage } from './ia-imagenes.js';
 import { crearRespuestaPedido } from './ia-respuesta.js';
+import { parseOperacionesLocal, candidatosParaIA, validarOperacionesIA } from './ia-operaciones.js';
 
 export const IA_STORAGE_KEY = 'mbia.consumo.v1';
 export const IA_LAST_ORDER_KEY = 'mbia.ultimoPedido.v1';
@@ -931,6 +933,17 @@ export function createMiBarrioIA(context = {}) {
         if (state.loading || state.revalidando || state.confirming || state.imageBusy) return;
         stopSpeech();
         const message = input.value.trim();
+        const pedidos = typeof context.pedidos === 'function' ? context.pedidos() : [];
+        const local = !state.images.length ? parseOperacionesLocal(message, pedidos) : null;
+        if (local?.operaciones) { await ejecutarOperaciones(local.operaciones); return; }
+        if (local?.pregunta) {
+            clearUnconfirmedReply();
+            state.draft = { accion: 'no_entendido', mensaje: local.pregunta };
+            state.raw = null;
+            setStatus(local.pregunta, 'warn');
+            renderPreview();
+            return;
+        }
         const previousDraft = state.draft || state.contextDraft;
         const outgoingDraft = previousDraft?.accion === 'pedido' ? rawFromDraft(previousDraft, true) : null;
         // Clear the confirmable draft BEFORE any validation/network failure.
@@ -957,7 +970,7 @@ export function createMiBarrioIA(context = {}) {
         requestController = controller;
         updateBusy();
         renderPreview();
-        setStatus('Interpretando el pedido…', 'loading');
+        setStatus('Interpretando…', 'loading');
         try {
             const token = await user.getIdToken();
             if (currentRevision !== revision) return;
@@ -970,6 +983,7 @@ export function createMiBarrioIA(context = {}) {
                     imagenes: state.images.map(({ mediaType, data }) => ({ mediaType, data })),
                     catalogo: buildCatalog(typeof context.menu === 'function' ? context.menu() : {}),
                     mesas: typeof context.mesas === 'function' ? context.mesas() : [],
+                    pedidos: candidatosParaIA(message, pedidos),
                 }),
                 signal: controller.signal,
             });
@@ -999,10 +1013,19 @@ export function createMiBarrioIA(context = {}) {
                 renderPreview();
                 return;
             }
+            if (raw && raw.accion === 'operacion') {
+                const operaciones = validarOperacionesIA(raw.operaciones, pedidos);
+                if (!operaciones.length) {
+                    setStatus(text(raw.aclaracion, 300) || 'No pude identificar esa operación.', 'warn');
+                    return;
+                }
+                await ejecutarOperaciones(operaciones, true);
+                return;
+            }
             if (raw && raw.accion === 'no_entendido') {
-                state.draft = { accion: 'no_entendido', mensaje: text(raw.aclaracion, 500) || 'No entendí el pedido. Probá con otras palabras.' };
+                state.draft = { accion: 'no_entendido', mensaje: text(raw.aclaracion, 500) || 'No entendí la instrucción. Probá con otras palabras.' };
                 state.raw = null;
-                setStatus('La IA no interpretó un pedido nuevo.', 'warn');
+                setStatus('La IA no interpretó la instrucción.', 'warn');
                 renderPreview();
                 return;
             }
@@ -1032,6 +1055,38 @@ export function createMiBarrioIA(context = {}) {
                 state.loading = false; requestController = null;
                 renderPreview(); renderReply(); updateBusy();
             }
+        }
+    }
+
+    async function ejecutarOperaciones(operaciones, desdeIA = false) {
+        if (typeof context.ejecutarOperaciones !== 'function') {
+            setStatus('La gestión de pedidos no está disponible en esta pantalla.', 'error');
+            return;
+        }
+        state.loading = true;
+        const currentRevision = ++revision;
+        updateBusy();
+        setStatus(desdeIA ? 'Ejecutando la orden…' : 'Ejecutando…', 'loading');
+        try {
+            const result = await context.ejecutarOperaciones(operaciones);
+            if (currentRevision !== revision) return;
+            const mensaje = text(result?.mensaje, 800) || 'Operación finalizada.';
+            if (result?.ok !== false) input.value = ''; // evita repetir un cobro al volver a interpretar
+            state.draft = { accion: 'no_entendido', mensaje };
+            state.raw = null;
+            clearUnconfirmedReply();
+            setStatus(mensaje, result?.ok === false ? 'error' : 'ok');
+            if (typeof context.mostrarToast === 'function' && result?.ok !== false) context.mostrarToast(mensaje);
+            renderPreview(); renderReply();
+        } catch (e) {
+            if (currentRevision !== revision) return;
+            const mensaje = 'No se pudo completar la operación: ' + (e && e.message ? e.message : 'error');
+            state.draft = { accion: 'no_entendido', mensaje };
+            state.raw = null;
+            setStatus(mensaje, 'error');
+            renderPreview();
+        } finally {
+            if (currentRevision === revision) { state.loading = false; renderPreview(); renderReply(); updateBusy(); }
         }
     }
 

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Mi Barrio IA",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Asistente privado de pedidos en un panel lateral. No lee otras páginas ni conversaciones.",
   "minimum_chrome_version": "116",
   "permissions": ["sidePanel", "tabs"],
