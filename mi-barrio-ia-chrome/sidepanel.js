@@ -2,8 +2,8 @@ const APP_ORIGIN = 'https://pedido-delivery.vercel.app';
 const frame = document.getElementById('assistant');
 const status = document.getElementById('status');
 const labels = {
-    login: 'Ingresá con el administrador del TPV. Se usa la sesión de Mi Barrio.',
-    ready: 'Texto y dictado · Revisá el pedido antes de confirmar.',
+    login: 'Ingresá como administrador.',
+    ready: '',
     unavailable: 'No se pudo abrir el asistente. Recargá o usá «Abrir TPV».',
 };
 let notified = false;
@@ -14,11 +14,16 @@ window.addEventListener('message', event => {
     if (event.data?.type !== 'mbia-side-panel-status' || !Object.hasOwn(labels, event.data.status)) return;
     notified = true;
     status.textContent = labels[event.data.status];
+    status.hidden = event.data.status === 'ready';
     status.dataset.error = String(event.data.status === 'unavailable');
+});
+document.getElementById('clear').addEventListener('click', () => {
+    frame.contentWindow.postMessage({ type: 'mbia-side-panel-clear' }, APP_ORIGIN);
 });
 document.getElementById('reload').addEventListener('click', () => {
     if (!window.confirm('Recargar descarta el borrador sin guardar. ¿Continuar?')) return;
     notified = false;
+    status.hidden = false;
     status.textContent = 'Cargando Mi Barrio…';
     status.dataset.error = 'false';
     frame.src = frame.src;

@@ -5190,6 +5190,14 @@ $('cfg-vista').addEventListener('click', (e) => {
                     aplicarBorrador: aplicarBorradorIA,
                     confirmarBorrador: confirmarBorradorIA,
                     abrirFormulario: abrirFormularioIA,
+                    limpiarBorrador: () => {
+                        // Clear only a temporary form populated by IA, never a
+                        // regular manual order or an in-flight Firebase save.
+                        if (!nuevo.comandaPendienteIA || nuevo.guardando) return;
+                        nuevoLimpiar();
+                        renderNuevo();
+                        $('modal-nuevo').classList.add('hidden');
+                    },
                     helpers: {
                         nuevoCat,
                         nuevoPrecio,

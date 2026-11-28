@@ -1,23 +1,30 @@
 # Mi Barrio IA — asistente de pedidos del TPV Celular
 
-Asistente que crea pedidos a partir de una instrucción escrita, dictada o una
-captura de WhatsApp. Está integrado **solo** en `mi-barrio-tpv-celular/` y
+Asistente que crea pedidos a partir de una instrucción escrita, dictada o hasta
+dos capturas pegadas manualmente con Ctrl+V. Está integrado **solo** en `mi-barrio-tpv-celular/` y
 reutiliza el alta manual existente. No modifica caja, estadísticas, inventario,
 cocina ni impresión.
 
 ## Qué hace
 
 1. El cajero toca el botón flotante **🤖 Mi Barrio IA**.
-2. Escribe, dicta (micrófono del teclado / botón 🎤) o pega una captura de
-   WhatsApp con algo como:
-   *"dos muzza grandes con borde para retiro, paga en efectivo, Ana 0981 123 456"*.
-3. La IA devuelve un pedido estructurado (productos, tipo, cliente, pago).
+2. Escribe, dicta (micrófono del teclado / botón 🎤) y/o pega hasta dos capturas
+   del pedido con Ctrl+V. Las capturas se reducen y comprimen en el navegador;
+   se pueden quitar con la **×** de cada miniatura.
+3. La IA interpreta el pedido estructurado (productos, tipo, cliente, pago)
+   diferenciando mensajes del cliente de respuestas del local.
 4. El TPV **valida contra el menú vivo** y calcula precios, descuentos y delivery
    con las mismas funciones del alta manual.
 5. Se muestra el pedido completo y el total. Nada se guarda hasta tocar
    **✅ Confirmar pedido**.
-6. Al confirmar se usa `guardarNuevo()`: numeración, memoria de clientes,
-   snapshot comercial y comanda siguen exactamente el flujo actual.
+6. Con el pedido validado se genera localmente una **Respuesta al cliente**
+   editable: productos, cantidades, sabores, bordes, extras, descuentos,
+   delivery, total real y tiempo estimado (10 min retiro, 25 min delivery,
+   modificable). **Copiar respuesta** copia el texto; no envía mensajes ni
+   consulta de nuevo a Claude.
+7. Al confirmar se usa `guardarNuevo()`: numeración, memoria de clientes,
+   snapshot comercial y comanda siguen exactamente el flujo actual. Aparece
+   **Pedido confirmado** y la respuesta se conserva hasta tocar **Limpiar**.
 
 Las nuevas altas IA dejan `comandaImpresa: false` explícito. El panel principal
 con **Auto ON** recupera esa comanda pendiente incluso al abrirse o al activar
@@ -38,12 +45,18 @@ sigue funcionando igual. `ia.js` se carga con `import()` diferido.
 - El navegador envía únicamente:
   - el catálogo compacto (ids, nombres, límites; **sin precios**),
   - el borrador actual (**sin el teléfono guardado del cliente**),
-  - la última instrucción y las mesas disponibles.
-- **Nunca** se envía la base de clientes ni el historial de conversación.
+  - la última instrucción, las mesas disponibles y hasta dos imágenes JPEG
+    comprimidas (máx. 600 KB cada una), que no se guardan en el servidor.
+- **Nunca** se envía la base de clientes ni el historial de conversación. Las
+  capturas las pega manualmente el cajero; no se accede a WhatsApp ni al
+  portapapeles sin una acción explícita.
 - El servidor registra en logs de Vercel el uid, proveedor, modelo, tokens y
-  costo; no registra el texto del pedido ni datos del cliente.
-- Hay límite de tamaño de cuerpo (32 KB), de instrucción (1200 caracteres) y de
-  consultas por minuto (20 por administrador, en memoria del proceso).
+  costo; no registra el texto del pedido, datos del cliente ni imágenes.
+- Hay límite de tamaño de cuerpo (2 MB), de instrucción (1200 caracteres), de
+  dos imágenes por consulta y de consultas por minuto (20 por administrador, en
+  memoria del proceso). **Limpiar** descarta texto, capturas, borrador y
+  contexto de interpretación sin borrar pedidos registrados ni el contador de
+  consumo.
 
 ## Configuración en Vercel
 
@@ -75,13 +88,13 @@ Variables opcionales (ambas):
 | Variable | Default OpenAI | Default Anthropic | Uso |
 |----------|----------------|-------------------|-----|
 | `OPENAI_MODEL` | `gpt-4o-mini` | — | modelo OpenAI |
-| `ANTHROPIC_MODEL` | — | `claude-3-5-haiku-20241022` | modelo Anthropic |
+| `ANTHROPIC_MODEL` | — | `claude-haiku-5-5` | modelo Anthropic |
 | `OPENAI_PRICE_INPUT_PER_1M` | tabla interna | — | USD por 1M tokens entrada |
 | `OPENAI_PRICE_OUTPUT_PER_1M` | tabla interna | — | USD por 1M tokens salida |
 | `ANTHROPIC_PRICE_INPUT_PER_1M` | — | tabla interna | USD por 1M tokens entrada |
 | `ANTHROPIC_PRICE_OUTPUT_PER_1M` | — | tabla interna | USD por 1M tokens salida |
 | `OPENAI_MAX_OUTPUT_TOKENS` | `700` | — | tope respuesta OpenAI |
-| `ANTHROPIC_MAX_OUTPUT_TOKENS` | — | `700` | tope respuesta Anthropic |
+| `ANTHROPIC_MAX_OUTPUT_TOKENS` | — | `4096` | tope respuesta Anthropic |
 | `IA_ALLOWED_ORIGINS` | vacío | vacío | orígenes extra separados por coma |
 
 El endpoint es `api/mi-barrio-ia.js` y se publica con el resto del sitio en
@@ -116,6 +129,7 @@ vigente; es pequeño (tamaños, sabores y extras) y no incluye precios.
 - gpt-4.1-nano: entrada 0.10 / salida 0.40
 
 **Anthropic** (actualizados 2025):
+- claude-haiku-5-5: entrada 0.10 / salida 0.50 (producción)
 - claude-3-5-haiku-20241022: entrada 0.25 / salida 1.25
 - claude-3-5-sonnet-20241022: entrada 3.00 / salida 15.00
 - claude-3-7-sonnet-20250219: entrada 3.00 / salida 15.00
@@ -130,10 +144,16 @@ vigente; es pequeño (tamaños, sabores y extras) y no incluye precios.
    - local: *"dos calabresa medianas para la mesa 2"*;
    - delivery con link largo de Google Maps;
    - un sabor inexistente (debe avisar, no inventar);
-   - un pedido ya cobrado sin medio de pago (debe pedirlo).
-4. Verificar que el total del asistente coincide con el del formulario manual.
-5. Confirmar un pedido de prueba y comprobar numeración, comanda y cobro normal.
-6. Revisar en los logs de Vercel el evento `mi_barrio_ia` con proveedor,
+   - un pedido ya cobrado sin medio de pago (debe pedirlo);
+   - una captura pegada con Ctrl+V (y otra; la tercera debe ser rechazada).
+4. Verificar que el total del asistente coincide con el del formulario manual y
+   que la respuesta editable use ese total y el tiempo estimado correcto.
+5. Probar **Copiar respuesta**, cambiar los minutos y confirmar: debe decir
+   **Pedido confirmado**, conservar la respuesta y limpiar texto/capturas.
+6. Tocar **Limpiar**: debe borrar respuesta, borrador y miniaturas, sin borrar
+   pedidos ni reiniciar el contador de consumo.
+7. Confirmar un pedido de prueba y comprobar numeración, comanda y cobro normal.
+8. Revisar en los logs de Vercel el evento `mi_barrio_ia` con proveedor,
    modelo, tokens y costo.
 
 No se hicieron pedidos reales, llamadas a IA, despliegues ni cambios de
@@ -142,11 +162,14 @@ reglas de Firestore durante la implementación.
 ## Archivos
 
 - `mi-barrio-tpv-celular/ia.js` — UI, catálogo compacto, validación y cotización.
+- `mi-barrio-tpv-celular/ia-imagenes.js` — Ctrl+V, redimensionado y compresión temporales.
+- `mi-barrio-tpv-celular/ia-respuesta.js` — plantilla local de respuesta al cliente.
 - `mi-barrio-tpv-celular/ia-config.js` — endpoint público y switch.
 - `mi-barrio-tpv-celular/index.html` — botón flotante, adaptadores y llamada a `guardarNuevo`.
 - `mi-barrio-tpv-celular/mobile.css` — estilos `mbia-*` acotados al TPV.
-- `api/mi-barrio-ia.js` — endpoint Vercel (auth, OpenAI/Anthropic, esquema, costo).
+- `api/mi-barrio-ia.js` — endpoint Vercel (auth, OpenAI/Anthropic, imágenes, esquema, costo).
 - `tests/mi-barrio-ia.test.mjs` — pruebas sin red ni Firebase.
+- `tests/mi-barrio-ia-multimodal.test.mjs` — pruebas de imágenes, Limpiar y respuesta local.
 
 ## Límites
 

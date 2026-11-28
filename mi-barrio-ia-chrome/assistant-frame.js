@@ -42,6 +42,13 @@
     logout.addEventListener('click', () => document.getElementById('btn-salir')?.click());
     session.appendChild(logout);
     document.body.appendChild(session);
+    window.addEventListener('message', event => {
+        // The only parent command is an explicit user click on Limpiar.
+        // Never accept save, network, clipboard or arbitrary DOM commands.
+        if (event.source !== window.parent || event.origin !== extensionOrigin ||
+            event.data?.type !== 'mbia-side-panel-clear') return;
+        document.getElementById('mbia-clear')?.click();
+    });
 
     const visible = node => node && !node.classList.contains('hidden');
     let lastStatus = '';

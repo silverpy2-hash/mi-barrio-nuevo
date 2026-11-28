@@ -93,7 +93,8 @@ test('a different explicit phone never falls back to an unrelated namesake', asy
 
 test('local recalculation retains selection; provider draft excludes candidates and phone', async () => {
     // Expose the private converter in an isolated module, without changing production exports.
-    const source = readFileSync(new URL('../mi-barrio-tpv-celular/ia.js', import.meta.url), 'utf8');
+    const source = readFileSync(new URL('../mi-barrio-tpv-celular/ia.js', import.meta.url), 'utf8')
+        .replace(/from '(\.\/ia-(?:imagenes|respuesta)\.js)'/g, (_, path) => `from '${new URL('../mi-barrio-tpv-celular/' + path.slice(2), import.meta.url).href}'`);
     const { rawFromDraft } = await import('data:text/javascript;base64,' + Buffer.from(source + '\nexport { rawFromDraft };').toString('base64'));
     const chosen = await preparar({ ...raw({ nombre: 'jose' }), clienteSeleccionadoId: clientes[1].id });
     const recalculated = await preparar(rawFromDraft(chosen));

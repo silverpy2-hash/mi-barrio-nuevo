@@ -9,6 +9,9 @@
 // If this module fails to load or the API is unavailable, the manual TPV keeps
 // working unchanged.
 
+import { IA_MAX_IMAGES, compressClipboardImage } from './ia-imagenes.js';
+import { crearRespuestaPedido } from './ia-respuesta.js';
+
 export const IA_STORAGE_KEY = 'mbia.consumo.v1';
 export const IA_LAST_ORDER_KEY = 'mbia.ultimoPedido.v1';
 export const IA_DUPLICATE_WINDOW_MS = 2 * 60 * 1000;
@@ -559,7 +562,18 @@ export function createMiBarrioIA(context = {}) {
         lastUsage: null,
         consumo: leerConsumo(storage),
         speech: null,
+        images: [],
+        imageBusy: 0,
+        imageEpoch: 0,
+        contextDraft: null,
+        replyText: '',
+        replyAvailable: false,
+        replyConfirmed: false,
+        replyMinutes: 10,
+        replyTipo: null,
     };
+    let revision = 0;
+    let requestController = null;
 
     const fab = doc.createElement('button');
     fab.id = 'mbia-fab';
@@ -579,20 +593,24 @@ export function createMiBarrioIA(context = {}) {
             <header class="mbia-head">
                 <div>
                     <h2 id="mbia-title">🤖 Mi Barrio IA</h2>
-                    <p>Pedidos por texto o dictado</p>
                 </div>
+                <button type="button" id="mbia-clear" class="mbia-btn mbia-btn-ghost" aria-label="Limpiar texto, capturas y borrador">🗑 Limpiar</button>
                 <button type="button" class="mbia-close" id="mbia-close" aria-label="Cerrar Mi Barrio IA">✕</button>
             </header>
             <div class="mbia-body">
-                <p class="mbia-note">La IA interpreta el pedido. Los precios, el delivery y el total los calcula el TPV. Revisá todo antes de confirmar.</p>
-                <label class="mbia-label" for="mbia-input">Instrucción</label>
-                <textarea id="mbia-input" class="mbia-input" rows="3" maxlength="${IA_MAX_MESSAGE}" enterkeyhint="send" placeholder="Ej: 2 muzza grandes con borde, retiro, efectivo, Juan 0981 123 456"></textarea>
+                <textarea id="mbia-input" class="mbia-input" aria-label="Pedido por texto, dictado o capturas pegadas" rows="2" maxlength="${IA_MAX_MESSAGE}" enterkeyhint="send" placeholder="Escribí, dictá o pegá una captura..."></textarea>
+                <div id="mbia-images" class="mbia-images" aria-label="Capturas pegadas"></div>
                 <div class="mbia-actions">
                     <button type="button" id="mbia-mic" class="mbia-btn mbia-btn-ghost" hidden>🎤 Dictar</button>
                     <button type="button" id="mbia-send" class="mbia-btn mbia-btn-primary">Interpretar</button>
                 </div>
                 <p id="mbia-status" class="mbia-status" role="status" aria-live="polite"></p>
                 <div id="mbia-preview" class="mbia-preview"></div>
+                <section id="mbia-reply-box" class="mbia-reply" hidden>
+                    <div class="mbia-reply-head"><strong id="mbia-reply-title">Respuesta al cliente</strong><label>Minutos <input id="mbia-minutes" type="number" min="1" max="240" aria-label="Tiempo estimado en minutos"></label></div>
+                    <textarea id="mbia-reply" class="mbia-input" rows="5" aria-label="Respuesta editable para el cliente"></textarea>
+                    <button id="mbia-copy" type="button" class="mbia-btn mbia-btn-ghost">Copiar respuesta</button>
+                </section>
                 <p id="mbia-usage" class="mbia-usage"></p>
             </div>
         </div>`;
@@ -607,6 +625,105 @@ export function createMiBarrioIA(context = {}) {
     const preview = $('mbia-preview');
     const usage = $('mbia-usage');
     const closeButton = $('mbia-close');
+    const clearButton = $('mbia-clear');
+    const thumbnails = $('mbia-images');
+    const replyBox = $('mbia-reply-box');
+    const replyInput = $('mbia-reply');
+    const minutesInput = $('mbia-minutes');
+    const copyButton = $('mbia-copy');
+
+    function updateBusy() {
+        send.disabled = state.loading || state.revalidando || state.confirming || state.imageBusy > 0;
+        clearButton.disabled = state.confirming;
+        input.disabled = state.confirming;
+        mic.disabled = send.disabled;
+        copyButton.disabled = !state.replyText || state.loading || state.revalidando || state.confirming;
+    }
+    function renderReply() {
+        replyBox.hidden = !state.replyAvailable;
+        $('mbia-reply-title').textContent = state.replyConfirmed ? 'Pedido confirmado' : 'Respuesta al cliente';
+        if (replyInput.value !== state.replyText) replyInput.value = state.replyText;
+        minutesInput.value = state.replyMinutes;
+        updateBusy();
+    }
+    function clearUnconfirmedReply() {
+        if (state.replyConfirmed) return;
+        state.replyText = ''; state.replyAvailable = false; state.replyTipo = null;
+    }
+    function updateReply(draft) {
+        if (!draft?.listo) { clearUnconfirmedReply(); renderReply(); return; }
+        if (state.replyTipo !== draft.tipo) state.replyMinutes = draft.tipo === 'delivery' ? 25 : 10;
+        state.replyTipo = draft.tipo;
+        state.replyText = crearRespuestaPedido(draft, context.menu?.(), state.replyMinutes);
+        state.replyAvailable = !!state.replyText;
+        state.replyConfirmed = false;
+        renderReply();
+    }
+    function renderImages() {
+        thumbnails.innerHTML = state.images.map((image, index) => `<div class="mbia-thumb"><img src="${esc(image.previewUrl)}" alt="Captura ${index + 1}"><button type="button" data-mbia-remove-image="${index}" aria-label="Eliminar captura ${index + 1}">×</button></div>`).join('');
+        updateBusy();
+    }
+    function disposeImages() {
+        state.images.forEach(image => win.URL.revokeObjectURL(image.previewUrl));
+        state.images = [];
+    }
+    function invalidateInput(fresh = false) {
+        if (state.confirming) return;
+        if (state.draft) state.contextDraft = state.draft;
+        if (fresh) state.contextDraft = null;
+        state.draft = null; state.raw = null;
+        requestController?.abort(); requestController = null;
+        revision++;
+        state.loading = false; state.revalidando = false;
+        clearUnconfirmedReply();
+        setStatus(''); renderPreview(); renderReply(); updateBusy();
+    }
+    function resetInputs(keepReply = false, force = false) {
+        if (state.confirming && !force) return;
+        stopSpeech();
+        revision++;
+        requestController?.abort(); requestController = null;
+        state.loading = false; state.revalidando = false; state.confirming = false;
+        state.imageBusy = 0;
+        state.imageEpoch++;
+        state.draft = null; state.raw = null; state.contextDraft = null;
+        input.value = '';
+        context.limpiarBorrador?.();
+        disposeImages();
+        if (!keepReply) {
+            state.replyText = ''; state.replyAvailable = false; state.replyConfirmed = false;
+            state.replyTipo = null; state.replyMinutes = 10;
+        }
+        setStatus(''); renderImages(); renderPreview(); renderReply();
+    }
+    function limpiar() { resetInputs(); }
+    async function pasteImages(event) {
+        const files = [...(event.clipboardData?.items || [])]
+            .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+            .map(item => item.getAsFile()).filter(Boolean);
+        if (!files.length) return; // Ordinary text paste remains native.
+        event.preventDefault();
+        if (state.confirming) return;
+        if (state.images.length + state.imageBusy + files.length > IA_MAX_IMAGES) {
+            setStatus('Podés pegar hasta dos capturas por consulta.', 'warn'); return;
+        }
+        invalidateInput(true);
+        // Pending paste decoders share an epoch; text edits must not orphan them.
+        const imageEpoch = state.imageEpoch;
+        state.imageBusy += files.length;
+        updateBusy();
+        for (const file of files) {
+            try {
+                const image = await compressClipboardImage(file, doc, win);
+                if (imageEpoch !== state.imageEpoch) { win.URL.revokeObjectURL(image.previewUrl); continue; }
+                state.images.push(image);
+            } catch (e) {
+                if (imageEpoch === state.imageEpoch) setStatus(e.message, 'error');
+            } finally {
+                if (imageEpoch === state.imageEpoch) { state.imageBusy--; renderImages(); }
+            }
+        }
+    }
 
     function setStatus(message, tone = 'none') {
         status.textContent = message || '';
@@ -614,7 +731,7 @@ export function createMiBarrioIA(context = {}) {
     }
 
     function renderUsage() {
-        usage.textContent = formatoConsumo(state.consumo, state.lastUsage);
+        usage.textContent = formatoConsumo(state.consumo, null);
     }
 
     function tipoLabel(value) {
@@ -647,12 +764,7 @@ export function createMiBarrioIA(context = {}) {
     function renderPreview() {
         const draft = state.draft;
         if (!draft) {
-            preview.innerHTML = `
-                <div class="mbia-empty">
-                    <p><strong>Escribí el pedido como se lo dirías a un compañero.</strong></p>
-                    <p class="mbia-examples">Ejemplos: “una grande de muzza y una Coca de 1 litro para retiro, paga en efectivo” · “dos medianas, una de calabresa y otra de cuatro quesos, para la mesa 3” · “delivery a la casa de Juan, link de Maps …”.</p>
-                    <p class="mbia-examples">También podés usar el micrófono del teclado del celular o el botón 🎤 Dictar.</p>
-                </div>`;
+            preview.innerHTML = '';
             return;
         }
         if (draft.accion === 'cancelar') {
@@ -725,11 +837,11 @@ export function createMiBarrioIA(context = {}) {
         ].join('');
 
         preview.innerHTML = `
-            ${draft.aclaracion ? `<p class="mbia-aclaracion">“${esc(draft.aclaracion)}”</p>` : ''}
             ${issues ? `<ul class="mbia-issues">${issues}</ul>` : ''}
             ${summary}
+            <details class="mbia-edit-controls" ${draft.listo ? '' : 'open'}><summary>Editar datos</summary>
             <div class="mbia-fix">
-                <label class="mbia-fix-label" for="mbia-cliente-buscar">Buscar cliente registrado (nombre, teléfono o identificador)</label>
+                <label class="mbia-fix-label" for="mbia-cliente-buscar">Cliente</label>
                 <div class="mbia-map-row">
                     <input id="mbia-cliente-buscar" class="mbia-input mbia-input-compact" maxlength="60" value="${esc(draft.clienteSolicitado?.nombre || draft.clienteSolicitado?.celular || '')}" placeholder="Nombre, teléfono o identificador">
                     <button type="button" data-mbia-buscar-cliente class="mbia-btn mbia-btn-small">Buscar</button>
@@ -741,6 +853,7 @@ export function createMiBarrioIA(context = {}) {
             ${deliveryFix}
             <div class="mbia-fix"><span class="mbia-fix-label">Pago</span><div class="mbia-chips">${paymentButtons}<button type="button" data-mbia-pendiente class="mbia-chip ${!draft.pago ? 'is-on' : ''}">Pendiente de cobro</button></div></div>
             <div class="mbia-fix"><span class="mbia-fix-label">Cómo entra</span><div class="mbia-chips">${entryButtons}</div></div>
+            </details>
             <ul class="mbia-items">${pizzaHtml}${extrasHtml}</ul>
             <div class="mbia-totals">
                 <div><span>Subtotal</span><strong>${gs(draft.sub)}</strong></div>
@@ -752,7 +865,6 @@ export function createMiBarrioIA(context = {}) {
             <div class="mbia-confirm-row">
                 <button type="button" data-mbia-confirmar class="mbia-btn mbia-btn-primary" ${draft.listo && !state.confirming && !state.revalidando && !state.loading ? '' : 'disabled'}>${state.confirming ? 'Guardando…' : '✅ Confirmar pedido · ' + gs(draft.total)}</button>
                 <button type="button" data-mbia-editar class="mbia-btn mbia-btn-ghost">✏️ Editar en formulario</button>
-                <button type="button" data-mbia-descartar class="mbia-btn mbia-btn-ghost">🗑️ Descartar</button>
             </div>`;
     }
 
@@ -783,6 +895,8 @@ export function createMiBarrioIA(context = {}) {
             base.envioManual = true;
         }
         state.revalidando = true;
+        const currentRevision = revision;
+        clearUnconfirmedReply(); renderReply(); updateBusy();
         renderPreview();
         try {
             const draft = await prepararBorrador({
@@ -793,26 +907,38 @@ export function createMiBarrioIA(context = {}) {
                 clientes: typeof context.clientes === 'function' ? context.clientes() : [],
                 helpers: context.helpers,
             });
+            if (currentRevision !== revision) return;
             state.raw = base;
             state.draft = draft;
+            state.contextDraft = draft;
+            updateReply(draft);
             setStatus(
                 draft.errores.length ? 'Revisá los avisos antes de confirmar.' : (draft.listo ? 'Pedido listo para confirmar.' : 'Faltan datos para confirmar.'),
                 draft.errores.length ? 'error' : (draft.listo ? 'ok' : 'warn'),
             );
             renderPreview();
         } catch (e) {
+            if (currentRevision !== revision) return;
+            state.draft = null; state.raw = null; state.contextDraft = null;
+            clearUnconfirmedReply(); renderReply();
             setStatus('No se pudo recalcular el pedido: ' + (e && e.message ? e.message : 'error'), 'error');
         } finally {
-            state.revalidando = false;
-            renderPreview();
+            if (currentRevision === revision) { state.revalidando = false; renderPreview(); updateBusy(); }
         }
     }
 
     async function interpretar() {
-        if (state.loading || state.revalidando || state.confirming) return;
+        if (state.loading || state.revalidando || state.confirming || state.imageBusy) return;
+        stopSpeech();
         const message = input.value.trim();
-        if (!message) {
-            setStatus('Escribí o dictá un pedido.', 'error');
+        const previousDraft = state.draft || state.contextDraft;
+        const outgoingDraft = previousDraft?.accion === 'pedido' ? rawFromDraft(previousDraft, true) : null;
+        // Clear the confirmable draft BEFORE any validation/network failure.
+        state.draft = null; state.raw = null; state.contextDraft = null;
+        context.limpiarBorrador?.();
+        clearUnconfirmedReply(); renderPreview(); renderReply();
+        if (!message && !state.images.length) {
+            setStatus('Escribí, dictá o pegá una captura.', 'error');
             input.focus();
             return;
         }
@@ -826,35 +952,45 @@ export function createMiBarrioIA(context = {}) {
             return;
         }
         state.loading = true;
-        send.disabled = true;
+        const currentRevision = ++revision;
+        const controller = new (win.AbortController || AbortController)();
+        requestController = controller;
+        updateBusy();
         renderPreview();
         setStatus('Interpretando el pedido…', 'loading');
         try {
             const token = await user.getIdToken();
+            if (currentRevision !== revision) return;
             const response = await fetchFn(endpoint, {
                 method: 'POST',
                 headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
                 body: JSON.stringify({
                     mensaje: message,
-                    borrador: state.draft && state.draft.accion === 'pedido' ? rawFromDraft(state.draft, true) : null,
+                    borrador: outgoingDraft,
+                    imagenes: state.images.map(({ mediaType, data }) => ({ mediaType, data })),
                     catalogo: buildCatalog(typeof context.menu === 'function' ? context.menu() : {}),
                     mesas: typeof context.mesas === 'function' ? context.mesas() : [],
                 }),
+                signal: controller.signal,
             });
             const data = await response.json().catch(() => ({}));
+            // Reported usage may also be returned for a truncated/invalid result.
+            if (data.uso) {
+                state.lastUsage = data.uso;
+                state.consumo = sumarConsumo(state.consumo, data.uso);
+                guardarConsumo(storage, state.consumo);
+                renderUsage();
+            }
+            if (currentRevision !== revision) return;
             if (!response.ok || !data.ok) {
                 setStatus(data.error || 'No se pudo interpretar el pedido. Probá de nuevo.', 'error');
                 return;
             }
-            state.lastUsage = data.uso || null;
-            state.consumo = sumarConsumo(state.consumo, data.uso);
-            guardarConsumo(storage, state.consumo);
-            renderUsage();
             const raw = data.pedido;
-            if (raw?.accion === 'pedido' && state.draft?.clienteSeleccionadoId &&
-                normalizarCliente(raw.cliente?.nombre) === normalizarCliente(state.draft.cliente.nombre) &&
-                (!raw.cliente?.celular || context.helpers.waNumero(raw.cliente.celular) === state.draft.cliente.celular)) {
-                raw.clienteSeleccionadoId = state.draft.clienteSeleccionadoId;
+            if (raw?.accion === 'pedido' && previousDraft?.clienteSeleccionadoId &&
+                normalizarCliente(raw.cliente?.nombre) === normalizarCliente(previousDraft.cliente.nombre) &&
+                (!raw.cliente?.celular || context.helpers.waNumero(raw.cliente.celular) === previousDraft.cliente.celular)) {
+                raw.clienteSeleccionadoId = previousDraft.clienteSeleccionadoId;
             }
             if (raw && raw.accion === 'cancelar') {
                 state.draft = null;
@@ -878,19 +1014,24 @@ export function createMiBarrioIA(context = {}) {
                 clientes: typeof context.clientes === 'function' ? context.clientes() : [],
                 helpers: context.helpers,
             });
+            if (currentRevision !== revision) return;
             state.raw = raw;
             state.draft = draft;
+            state.contextDraft = draft;
+            updateReply(draft);
             setStatus(
                 draft.errores.length ? 'Revisá los avisos antes de confirmar.' : (draft.listo ? 'Pedido listo para confirmar.' : 'Faltan datos para confirmar.'),
                 draft.errores.length ? 'error' : (draft.listo ? 'ok' : 'warn'),
             );
             renderPreview();
         } catch (e) {
+            if (currentRevision !== revision) return;
             setStatus('No se pudo conectar con Mi Barrio IA. El TPV manual sigue funcionando.', 'error');
         } finally {
-            state.loading = false;
-            send.disabled = false;
-            renderPreview();
+            if (currentRevision === revision) {
+                state.loading = false; requestController = null;
+                renderPreview(); renderReply(); updateBusy();
+            }
         }
     }
 
@@ -905,26 +1046,29 @@ export function createMiBarrioIA(context = {}) {
             if (!proceed) return;
         }
         state.confirming = true;
+        const currentRevision = revision;
+        updateBusy();
         renderPreview();
         setStatus('Guardando el pedido…', 'loading');
         try {
             const result = await context.confirmarBorrador(state.draft);
+            if (currentRevision !== revision) return;
             if (result && result.ok) {
                 guardarUltimoPedido(storage, hash);
-                state.draft = null;
-                state.raw = null;
-                setStatus('Pedido guardado. La comanda sigue el flujo normal del TPV.', 'ok');
+                state.replyConfirmed = true;
+                resetInputs(true, true);
+                setStatus('Pedido confirmado', 'ok');
                 if (typeof context.mostrarToast === 'function') context.mostrarToast('✅ Pedido guardado por Mi Barrio IA');
-                close();
             } else {
                 setStatus((result && result.error) || 'No se pudo guardar el pedido.', 'error');
                 if (result && result.abrioFormulario) close();
             }
         } catch (e) {
+            if (currentRevision !== revision) return;
             setStatus('No se pudo guardar el pedido: ' + (e && e.message ? e.message : 'error'), 'error');
         } finally {
-            state.confirming = false;
-            renderPreview();
+            if (currentRevision === revision) state.confirming = false;
+            renderPreview(); renderReply(); updateBusy();
         }
     }
 
@@ -940,10 +1084,7 @@ export function createMiBarrioIA(context = {}) {
     }
 
     function descartar() {
-        state.draft = null;
-        state.raw = null;
-        setStatus('Borrador descartado.', 'ok');
-        renderPreview();
+        limpiar();
     }
 
     function onPreviewClick(event) {
@@ -977,6 +1118,7 @@ export function createMiBarrioIA(context = {}) {
     }
 
     function startSpeech() {
+        if (state.loading || state.confirming || state.revalidando || state.imageBusy) return;
         const Recognition = win.SpeechRecognition || win.webkitSpeechRecognition;
         if (!Recognition) {
             setStatus('Este navegador no tiene dictado por voz. Usá el micrófono del teclado.', 'warn');
@@ -993,6 +1135,7 @@ export function createMiBarrioIA(context = {}) {
                     ? event.results[0][0].transcript
                     : '';
                 if (transcript) {
+                    invalidateInput();
                     input.value = (input.value ? input.value + ' ' : '') + transcript;
                     input.focus();
                 }
@@ -1010,7 +1153,9 @@ export function createMiBarrioIA(context = {}) {
 
     function stopSpeech() {
         if (state.speech) {
-            try { state.speech.stop(); } catch (e) { /* ignore */ }
+            const recognition = state.speech;
+            recognition.onresult = null; recognition.onerror = null; recognition.onend = null;
+            try { recognition.stop(); } catch (e) { /* ignore */ }
             state.speech = null;
             mic.textContent = '🎤 Dictar';
         }
@@ -1042,6 +1187,44 @@ export function createMiBarrioIA(context = {}) {
     closeButton.addEventListener('click', close);
     modal.addEventListener('click', (event) => { if (event.target === modal) close(); });
     send.addEventListener('click', interpretar);
+    clearButton.addEventListener('click', limpiar);
+    input.addEventListener('paste', pasteImages);
+    input.addEventListener('input', () => invalidateInput());
+    thumbnails.addEventListener('click', event => {
+        if (state.confirming) return;
+        const button = event.target.closest?.('[data-mbia-remove-image]');
+        if (!button) return;
+        const index = Number(button.dataset.mbiaRemoveImage);
+        if (!Number.isInteger(index) || !state.images[index]) return;
+        win.URL.revokeObjectURL(state.images[index].previewUrl);
+        state.images.splice(index, 1);
+        invalidateInput(true); renderImages();
+    });
+    replyInput.addEventListener('input', () => { state.replyText = replyInput.value; updateBusy(); });
+    minutesInput.addEventListener('change', () => {
+        const value = Number(minutesInput.value);
+        if (!(value >= 1 && value <= 240)) { minutesInput.value = state.replyMinutes; return; }
+        state.replyMinutes = Math.round(value);
+        const line = `Tiempo estimado: aproximadamente ${state.replyMinutes} minutos.`;
+        state.replyText = /^Tiempo estimado:.*$/m.test(state.replyText)
+            ? state.replyText.replace(/^Tiempo estimado:.*$/m, line) : state.replyText + '\n' + line;
+        renderReply();
+    });
+    copyButton.addEventListener('click', async () => {
+        if (copyButton.disabled) return;
+        const currentRevision = revision;
+        try {
+            await win.navigator.clipboard.writeText(replyInput.value);
+            if (currentRevision !== revision) return;
+            setStatus('Respuesta copiada', 'ok');
+        } catch {
+            if (currentRevision !== revision) return;
+            replyInput.focus(); replyInput.select();
+            let copied = false;
+            try { copied = doc.execCommand('copy'); } catch { /* Manual copy is still possible. */ }
+            setStatus(copied ? 'Respuesta copiada' : 'Seleccioná la respuesta y usá Ctrl+C.', copied ? 'ok' : 'warn');
+        }
+    });
     preview.addEventListener('click', onPreviewClick);
     preview.addEventListener('keydown', (event) => {
         if (event.key === 'Enter' && event.target?.id === 'mbia-cliente-buscar') {
@@ -1074,7 +1257,7 @@ export function createMiBarrioIA(context = {}) {
     let unsubscribeAuth = null;
     if (context.auth && typeof context.auth.onAuthStateChanged === 'function') {
         unsubscribeAuth = context.auth.onAuthStateChanged((user) => {
-            if (!user) close();
+            if (!user) { resetInputs(false, true); close(); }
         });
     }
 
@@ -1083,8 +1266,10 @@ export function createMiBarrioIA(context = {}) {
         close,
         interpretar,
         confirmar,
+        limpiar,
         get state() { return state; },
         destroy() {
+            resetInputs(false, true);
             doc.removeEventListener('keydown', onEscape);
             if (typeof unsubscribeAuth === 'function') unsubscribeAuth();
             fab.remove();

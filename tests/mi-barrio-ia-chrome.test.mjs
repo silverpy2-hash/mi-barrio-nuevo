@@ -18,7 +18,7 @@ test('manifest permits tab URL classification, not WhatsApp content or cookies',
     for (const name of ['sidepanel.html', 'sidepanel.js', 'sidepanel.css', 'background.js', 'assistant-frame.js', 'icon.png']) {
         assert(existsSync(new URL(name, base)), name);
     }
-    assert.doesNotMatch(read('assistant-frame.js'), /\.(value|innerText|textContent)\s*(?:\|\||\?\?|;)|fetch\s*\(|getIdToken|localStorage|clipboard|querySelectorAll/);
+    assert.doesNotMatch(read('assistant-frame.js'), /\.(value|innerText|textContent)\s*(?:\|\||\?\?|;)|fetch\s*\(|getIdToken|localStorage|navigator\.clipboard|clipboardData|querySelectorAll/);
 });
 
 function fixture({ embedded = true, optedIn = true, allowedAncestor = true } = {}) {
@@ -39,9 +39,10 @@ function fixture({ embedded = true, optedIn = true, allowedAncestor = true } = {
     const panel = make('panel', true), modal = make('mbia-modal', true), manual = make('modal-nuevo', true);
     const fab = make('mbia-fab'), logout = make('btn-salir');
     fab.onclick = () => modal.show();
-    const messages = [], timers = [];
+    const messages = [], timers = [], windowEvents = {};
     const win = { parent: { postMessage: (message, target) => messages.push({ message, target }) },
-        setTimeout: callback => timers.push(callback), addEventListener() {} };
+        setTimeout: callback => timers.push(callback),
+        addEventListener(name, callback) { windowEvents[name] = callback; } };
     if (!embedded) win.parent = win;
     let sync, observing = false;
     const context = { window: win, document: doc, URL,
@@ -50,7 +51,7 @@ function fixture({ embedded = true, optedIn = true, allowedAncestor = true } = {
         MutationObserver: class { constructor(callback) { sync = callback; } observe() { observing = true; } disconnect() {} },
     };
     vm.runInNewContext(read('assistant-frame.js'), context);
-    return { ids, panel, modal, manual, fab, logout, messages, timers, sync, get observing() { return observing; } };
+    return { ids, panel, modal, manual, fab, logout, messages, timers, win, windowEvents, sync, get observing() { return observing; } };
 }
 
 test('adapter is inert in normal TPV, unrelated frames and unmarked URLs', () => {
@@ -82,12 +83,25 @@ test('login, assistant opening, manual editing and logout delegate to existing c
     assert(f.messages.every(({ message }) => Object.keys(message).sort().join(',') === 'status,type'));
 });
 
+test('Limpiar is the only parent command accepted by the TPV iframe', () => {
+    const f = fixture();
+    const clear = { clicks: 0, click() { this.clicks++; } };
+    f.ids.set('mbia-clear', clear);
+    const send = (source, origin, type) => f.windowEvents.message({ source, origin, data: { type } });
+    send({}, extOrigin, 'mbia-side-panel-clear');
+    send(f.win.parent, origin, 'mbia-side-panel-clear');
+    send(f.win.parent, extOrigin, 'mbia-side-panel-save');
+    assert.equal(clear.clicks, 0);
+    send(f.win.parent, extOrigin, 'mbia-side-panel-clear');
+    assert.equal(clear.clicks, 1);
+});
+
 test('side panel accepts only enum statuses from the exact owned iframe', () => {
     const events = {};
     const frame = { contentWindow: {}, src: origin + '/mi-barrio-tpv-celular/index.html?mbia_side_panel=1' };
-    const status = { textContent: 'initial', dataset: {} }, reload = { addEventListener() {} };
+    const status = { textContent: 'initial', dataset: {} }, reload = { addEventListener() {} }, clear = { addEventListener() {} };
     vm.runInNewContext(read('sidepanel.js'), {
-        document: { getElementById: id => ({ assistant: frame, status, reload })[id] },
+        document: { getElementById: id => ({ assistant: frame, status, reload, clear })[id] },
         window: { addEventListener: (event, callback) => { events[event] = callback; }, setTimeout() {}, confirm: () => false },
     });
     const message = (o = origin, source = frame.contentWindow, value = 'ready') => events.message({
@@ -96,7 +110,8 @@ test('side panel accepts only enum statuses from the exact owned iframe', () => 
     message('https://web.whatsapp.com'); message(origin, {}); message(origin, frame.contentWindow, '__proto__');
     assert.equal(status.textContent, 'initial');
     message();
-    assert.match(status.textContent, /Texto y dictado/);
+    assert.equal(status.textContent, '');
+    assert.equal(status.hidden, true);
 });
 
 test('panel is disabled globally and enabled only on exact HTTPS WhatsApp origin', async () => {

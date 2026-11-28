@@ -1,14 +1,13 @@
 :root { color-scheme: light; font: 13px system-ui, sans-serif; color: #241c1a; background: #f7f5f0; }
 * { box-sizing: border-box; }
 body { margin: 0; height: 100dvh; display: flex; flex-direction: column; }
-header { display: flex; align-items: center; gap: 10px; padding: 10px 12px; color: #fff; background: #8d2838; }
+header { display: flex; align-items: center; gap: 6px; padding: 8px; color: #fff; background: #8d2838; }
 header div { flex: 1; }
 strong { display: block; font-size: 15px; }
-small { display: block; margin-top: 2px; font-size: 10px; }
+#clear { min-width: 0; padding: 0 7px; font-size: 12px; white-space: nowrap; }
 header a { color: inherit; font-size: 11px; white-space: nowrap; }
 button { min-width: 36px; min-height: 36px; color: inherit; background: transparent; border: 1px solid #ffffff70; border-radius: 8px; font-size: 20px; cursor: pointer; }
 #status { margin: 0; padding: 7px 12px; font-size: 11px; border-bottom: 1px solid #e4ddd2; }
 #status[data-error="true"] { color: #a3261b; background: #fff1ee; }
 iframe { width: 100%; flex: 1; min-height: 0; border: 0; background: #f7f5f0; }
-footer { padding: 6px 12px; border-top: 1px solid #e4ddd2; color: #6b5f59; font-size: 10px; }
 :focus-visible { outline: 3px solid #a9853f; outline-offset: 2px; }
