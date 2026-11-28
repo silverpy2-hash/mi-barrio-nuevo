@@ -8,22 +8,23 @@ export function crearRespuestaPedido(draft, menu, minutos) {
         if (groups.has(key)) groups.get(key).cantidad++;
         else groups.set(key, { ...pizza, cantidad: 1 });
     }
-    const lines = ['Tu pedido:'];
+    const lines = ['🍕 ¡Perfecto! Así queda tu pedido:'];
     for (const pizza of groups.values()) {
         // Full catalog name preserves included promotions (e.g. free mediana).
         const name = menu?.tamanos?.[pizza.tamano]?.nombre || pizza.tamano;
         lines.push(`• ${pizza.cantidad} × ${name}: ${pizza.sabores.join(' / ')}${pizza.borde ? ' · borde relleno' : ''} — ${gs(pizza.precio * pizza.cantidad)}`);
     }
     for (const extra of draft.extras) lines.push(`• ${extra.cantidad} × ${extra.nombre} — ${gs(extra.precioUnitario * extra.cantidad)}`);
-    lines.push('', draft.tipo === 'delivery' ? 'Modalidad: Delivery' : draft.tipo === 'local' ? `Modalidad: Local${draft.mesa ? ' · Mesa ' + draft.mesa : ''}` : 'Modalidad: Retiro');
-    lines.push('Subtotal: ' + gs(draft.sub));
-    if (draft.descuento > 0) lines.push(`Descuento${draft.motivo ? ' (' + draft.motivo + ')' : ''}: −${gs(draft.descuento)}`);
-    if (draft.tipo === 'delivery') lines.push('Delivery: ' + gs(draft.envio));
-    lines.push('Total: ' + gs(draft.total));
+    if (draft.descuento > 0) lines.push(`🎁 Descuento${draft.motivo ? ' (' + draft.motivo + ')' : ''}: −${gs(draft.descuento)}`);
+    if (draft.tipo === 'delivery') lines.push('🛵 Delivery: ' + gs(draft.envio));
+    lines.push(`*Total: ${gs(draft.total)}*`);
     const pagos = { efectivo: 'Efectivo', transferencia: 'Transferencia', pos: 'POS' };
-    lines.push('Pago: ' + (pagos[draft.pago] || 'Pendiente de cobro'));
+    if (pagos[draft.pago]) lines.push('Pago: ' + pagos[draft.pago]);
     const tiempo = Number(minutos);
-    if (Number.isFinite(tiempo) && tiempo > 0) lines.push(`Tiempo estimado: aproximadamente ${Math.round(tiempo)} minutos.`);
+    const estimado = Number.isFinite(tiempo) && tiempo > 0 ? Math.round(tiempo) : draft.tipo === 'delivery' ? 25 : 10;
+    lines.push(draft.tipo === 'delivery'
+        ? `⏱️ Te estaría llegando en aproximadamente ${estimado} minutos. 😊`
+        : `⏱️ Podés pasar a retirar en aproximadamente ${estimado} minutos. 😊`);
     if (draft.cliente?.notas) lines.push('Observaciones: ' + draft.cliente.notas);
     return lines.join('\n');
 }
