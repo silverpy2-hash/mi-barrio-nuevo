@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Mi Barrio IA</title>
+    <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+    <header>
+        <div><strong>Mi Barrio IA</strong><small>Asistente privado de pedidos</small></div>
+        <button id="reload" type="button" title="Recargar el asistente">↻</button>
+        <a href="https://pedido-delivery.vercel.app/mi-barrio-tpv-celular/" target="_blank" rel="noopener noreferrer">Abrir TPV ↗</a>
+    </header>
+    <p id="status" role="status" aria-live="polite">Cargando Mi Barrio…</p>
+    <iframe id="assistant" title="Mi Barrio IA: acceso y pedidos"
+        src="https://pedido-delivery.vercel.app/mi-barrio-tpv-celular/index.html?mbia_side_panel=1"
+        allow="microphone https://pedido-delivery.vercel.app" referrerpolicy="no-referrer"></iframe>
+    <footer>No lee WhatsApp ni envía mensajes. Pegá o dictá únicamente lo necesario para el pedido.</footer>
+    <script src="sidepanel.js"></script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Mi Barrio IA",
+  "version": "1.0.2",
+  "description": "Asistente privado de pedidos en un panel lateral. No lee otras páginas ni conversaciones.",
+  "minimum_chrome_version": "116",
+  "permissions": ["sidePanel", "tabs"],
+  "host_permissions": ["https://pedido-delivery.vercel.app/*"],
+  "action": {
+    "default_title": "Abrir Mi Barrio IA",
+    "default_icon": "icon.png"
+  },
+  "icons": { "128": "icon.png" },
+  "background": { "service_worker": "background.js" },
+  "side_panel": { "default_path": "sidepanel.html" },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; frame-src https://pedido-delivery.vercel.app; base-uri 'none'"
+  },
+  "content_scripts": [{
+    "matches": ["https://pedido-delivery.vercel.app/mi-barrio-tpv-celular/index.html*"],
+    "all_frames": true,
+    "run_at": "document_idle",
+    "js": ["assistant-frame.js"]
+  }]
+}
