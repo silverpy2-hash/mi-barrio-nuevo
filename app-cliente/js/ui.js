@@ -6,8 +6,8 @@
 import { suscribir as suscribirMenu, getTamanos, getSaboresPlanos, getExtras, getLimiteSabores, getPrecioBorde, getNombreTamano, getNombreCortoTamano, estaAgotado, calcularCategoriaSabores, getPrecioPizza, getNombreExtra, getPrecioExtra } from './menu-store.js';
 import { suscribir as suscribirCart, getTipoPedido, getMesaActual, setTipoPedido, setMesaActual, setDescuento, agregarPizza, quitarPizza, limpiarPizzas, setExtraCantidad, cambiarExtraCantidad, limpiar, getExtrasCantidades, limpiarExtras, getTotalesConDelivery, getPizzas } from './cart.js';
 import { getDeliveryState, programarCalculo, resetDelivery, formatearDeliveryInfo, coordsDeMaps } from './delivery.js';
-import { getLocalConfig, getEstadoLocal, getMesasConfig } from './config-listener.js';
-import { crearYEnviarPedido, generarResumenHTML } from './order.js';
+import { getLocalConfig, getEstadoLocal, getMesasConfig, getConfigLocalLista } from './config-listener.js';
+import { crearYEnviarPedido, generarResumenHTML, getPedidoPendiente } from './order.js';
 import { normalizarCelularPY, formatearCelularPY, escaparHtml, formatearGs } from './firebase.js';
 
 // Estado UI
@@ -18,6 +18,8 @@ let bordeSeleccionado = false;
 let formaPagoSeleccionada = 'efectivo';
 let mapaInicializado = false;
 let marcadorMapa = null;
+let enviandoPedido = false;
+let ubicacionRevision = 0;
 
 // Elementos DOM cacheados
 const els = {};
@@ -81,6 +83,10 @@ function cacheElements() {
   els.cartDeliveryRow = document.getElementById('cart-delivery-row');
   els.cartDelivery = document.getElementById('cart-delivery');
   els.cartTotal = document.getElementById('cart-total');
+  els.cartDescuento = document.getElementById('cart-descuento');
+  els.cartDescuentoRow = document.getElementById('cart-descuento-row');
+  els.modalidadOpciones = document.getElementById('pedido-modalidad');
+  els.avisoPromocion = document.getElementById('aviso-promocion');
   els.btnCartContinuar = document.getElementById('btn-cart-continuar');
   els.pedidoActual = document.getElementById('pedido-actual');
   els.pedidoActualWrap = document.getElementById('pedido-actual-wrap');
@@ -420,7 +426,8 @@ function validarPaso4() {
   if (tipo === 'delivery') {
     const delivery = getDeliveryState();
     valido = !!nombre && !!celular && !!direccion && !!lat && !!lng
-      && delivery.km != null && !delivery.fuera;
+      && delivery.km != null && !delivery.fuera && !delivery.calculando
+      && delivery.lat === Number(lat) && delivery.lng === Number(lng);
   } else if (tipo === 'local') {
     // En mesa (QR) no se piden datos del cliente, igual que index.html
     valido = !!getMesaActual();
@@ -428,20 +435,24 @@ function validarPaso4() {
     valido = !!nombre;
   }
 
+  valido = valido && getConfigLocalLista() && getPizzas().length > 0;
   els.btnConfirmarPedido.disabled = !valido;
   els.btnBottomContinuar.disabled = !valido;
   els.btnPasoSiguiente.disabled = !valido;
+  els.modalConfirmarEnviar.disabled = enviandoPedido || (!getPedidoPendiente() && !valido);
+  return valido;
 }
 
 // Actualizar totales en UI
 function actualizarTotales() {
-  const { subtotal, envio, total } = getTotalesConDelivery();
+  const { subtotal, subtotalPizzas, descuento, porcentajeDescuento, envio, total } = getTotalesConDelivery();
   // Igual que index.html: mientras se configura, la pizza actual ya cuenta en el total
   let pizzaActual = 0;
   if (tamanoSeleccionado && saboresSeleccionados.length) {
     pizzaActual = getPrecioPizza(tamanoSeleccionado, saboresSeleccionados, bordeSeleccionado);
   }
-  const totalConPizzaActual = total + pizzaActual;
+  const descuentoConPizzaActual = porcentajeDescuento ? Math.round((subtotalPizzas + pizzaActual) * porcentajeDescuento / 100) : descuento;
+  const totalConPizzaActual = total + pizzaActual + descuento - descuentoConPizzaActual;
 
   els.totalFinal.textContent = formatearGs(totalConPizzaActual);
   els.bottomTotal.textContent = formatearGs(totalConPizzaActual);
@@ -450,6 +461,16 @@ function actualizarTotales() {
   if (els.cartDelivery) els.cartDelivery.textContent = formatearGs(envio);
   if (els.cartDeliveryRow) els.cartDeliveryRow.classList.toggle('hidden', envio <= 0);
   if (els.cartTotal) els.cartTotal.textContent = formatearGs(total);
+  if (els.cartDescuento) els.cartDescuento.textContent = '− ' + formatearGs(descuento);
+  els.cartDescuentoRow?.classList.toggle('hidden', descuento <= 0);
+  if (els.avisoPromocion) {
+    els.avisoPromocion.classList.toggle('hidden', !porcentajeDescuento);
+    els.avisoPromocion.textContent = porcentajeDescuento ? `${porcentajeDescuento}% de descuento en pizzas y bordes. No incluye extras ni delivery.` : '';
+  }
+  if (pasoActual === 4) validarPaso4();
+  if (els.modalConfirmar && !els.modalConfirmar.classList.contains('hidden') && !enviandoPedido) {
+    els.modalConfirmarBody.innerHTML = generarResumenHTML(datosClienteActuales(), formaPagoSeleccionada);
+  }
 
   renderCarrito();
 }
@@ -478,11 +499,18 @@ function initMapa() {
   });
 
   mapaInicializado = true;
+  if (els.inputLatitud.value && els.inputLongitud.value) {
+    const lat = Number(els.inputLatitud.value), lng = Number(els.inputLongitud.value);
+    marcadorMapa.setLatLng([lat, lng]); map.setView([lat, lng], 15);
+    programarCalculo(lat, lng);
+  }
   // Trigger resize después de mostrar
   setTimeout(() => map.invalidateSize(), 100);
 }
 
 function actualizarCoordenadas(lat, lng) {
+  if (getTipoPedido() !== 'delivery') return;
+  ubicacionRevision++;
   els.inputLatitud.value = lat;
   els.inputLongitud.value = lng;
   programarCalculo(lat, lng);
@@ -491,11 +519,13 @@ function actualizarCoordenadas(lat, lng) {
 
 // Geolocalización
 async function usarMiUbicacion() {
+  const revision = ++ubicacionRevision;
   try {
     const pos = await new Promise((resolve, reject) => {
       navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
     });
     const { latitude: lat, longitude: lng, accuracy } = pos.coords;
+    if (revision !== ubicacionRevision || getTipoPedido() !== 'delivery') return;
     if (accuracy > 50) { console.warn('GPS precision baja:', accuracy); }
     if (mapaInicializado && marcadorMapa) {
       const map = marcadorMapa._map;
@@ -510,6 +540,19 @@ async function usarMiUbicacion() {
 
 // Binding de eventos
 function bindEvents() {
+  els.modalidadOpciones?.querySelectorAll('[data-modalidad]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (mesaDeUrl() || enviandoPedido) return;
+      ubicacionRevision++;
+      setTipoPedido(btn.dataset.modalidad);
+      resetDelivery(); pintarModalidad();
+      if (getTipoPedido() === 'delivery' && pasoActual === 4) {
+        initMapa();
+        if (els.inputLatitud.value && els.inputLongitud.value) programarCalculo(Number(els.inputLatitud.value), Number(els.inputLongitud.value));
+      }
+      actualizarTotales();
+    });
+  });
   // Navegación principal
   document.querySelectorAll('[data-page]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -639,15 +682,28 @@ function continuarDesdeSabores() {
 
 // Abrir modal confirmar
 function abrirModalConfirmar() {
-  if (!getEstadoLocal().abierto) {
-    mostrarToast('⛔ El local está cerrado en este momento. No podemos tomar pedidos ahora.', 'error');
-    return;
+  const intento = getPedidoPendiente();
+  if (!intento) {
+    if (!getConfigLocalLista()) { mostrarToast('Esperá a que se cargue la configuración del local.', 'warning'); return; }
+    if (!getEstadoLocal().abierto) {
+      mostrarToast('⛔ El local está cerrado en este momento. No podemos tomar pedidos ahora.', 'error');
+      return;
+    }
+    if (!getPizzas().length) {
+      mostrarToast('Agregá al menos una pizza antes de confirmar.', 'error');
+      return;
+    }
+    if (!validarPaso4()) { mostrarToast('Revisá los datos y esperá el cálculo de delivery.', 'warning'); return; }
   }
-  if (!getPizzas().length) {
-    mostrarToast('Agregá al menos una pizza antes de confirmar.', 'error');
-    return;
-  }
-  const datosCliente = {
+  const datosCliente = datosClienteActuales();
+  els.modalConfirmarEnviar.textContent = intento ? (intento.guardado ? 'Abrir WhatsApp del pedido' : 'Reintentar el mismo pedido') : '✅ Sí, enviar por WhatsApp';
+  els.modalConfirmarEnviar.disabled = false;
+  els.modalConfirmarBody.innerHTML = generarResumenHTML(datosCliente, formaPagoSeleccionada);
+  els.modalConfirmar.classList.remove('hidden');
+  document.body.style.overflow = 'hidden';
+}
+function datosClienteActuales() {
+  return {
     nombre: els.inputNombre.value.trim(),
     direccion: els.inputDireccion.value.trim(),
     celular: els.inputCelular.value.trim(),
@@ -655,33 +711,26 @@ function abrirModalConfirmar() {
     lat: els.inputLatitud.value ? Number(els.inputLatitud.value) : null,
     lng: els.inputLongitud.value ? Number(els.inputLongitud.value) : null
   };
-  els.modalConfirmarBody.innerHTML = generarResumenHTML(datosCliente, formaPagoSeleccionada);
-  els.modalConfirmar.classList.remove('hidden');
-  document.body.style.overflow = 'hidden';
 }
 
 function cerrarModalConfirmar() {
+  if (enviandoPedido) return;
   els.modalConfirmar.classList.add('hidden');
   document.body.style.overflow = '';
 }
 
 async function confirmarYEnviar() {
-  const datosCliente = {
-    nombre: els.inputNombre.value.trim(),
-    direccion: els.inputDireccion.value.trim(),
-    celular: els.inputCelular.value.trim(),
-    notas: els.inputNotas.value.trim(),
-    lat: els.inputLatitud.value ? Number(els.inputLatitud.value) : null,
-    lng: els.inputLongitud.value ? Number(els.inputLongitud.value) : null
-  };
+  if (enviandoPedido) return;
+  const datosCliente = datosClienteActuales();
 
+  enviandoPedido = true;
   els.modalConfirmarEnviar.disabled = true;
   els.modalConfirmarEnviar.textContent = 'Enviando...';
 
-  const result = await crearYEnviarPedido(datosCliente, formaPagoSeleccionada);
-
-  els.modalConfirmarEnviar.disabled = false;
-  els.modalConfirmarEnviar.textContent = '✅ Sí, enviar por WhatsApp';
+  let result;
+  try { result = await crearYEnviarPedido(datosCliente, formaPagoSeleccionada); }
+  catch (e) { result = { ok: false, error: 'No se pudo completar el envío. Conservá el pedido y reintentá.' }; }
+  finally { enviandoPedido = false; els.modalConfirmarEnviar.disabled = false; }
 
   if (result.ok) {
     cerrarModalConfirmar();
@@ -693,6 +742,9 @@ async function confirmarYEnviar() {
       mostrarToast('¡Pedido enviado por WhatsApp!', 'success');
     }
   } else {
+    const intento = getPedidoPendiente();
+    els.modalConfirmarEnviar.textContent = intento ? (intento.guardado ? 'Abrir WhatsApp del pedido' : 'Reintentar el mismo pedido') : '✅ Sí, enviar por WhatsApp';
+    els.modalConfirmarBody.innerHTML = generarResumenHTML(datosCliente, formaPagoSeleccionada);
     mostrarToast(result.error || 'Error al enviar pedido', 'error');
   }
 }
@@ -709,6 +761,7 @@ function aplicarModoPedido() {
   const esMesa = mesa > 0;
 
   limpiar();
+  ubicacionRevision++;
   setTipoPedido(esMesa ? 'local' : 'delivery');
   if (esMesa) setMesaActual(mesa);
 
@@ -716,14 +769,21 @@ function aplicarModoPedido() {
   if (esMesa && els.mesaTexto) els.mesaTexto.textContent = `🪑 Pedido para la mesa ${mesa}`;
   if (esMesa) els.heroBienvenida?.classList.add('hidden');
 
-  const grupos = [els.inputNombre, els.inputCelular, els.inputDireccion, els.inputNotas, els.mapaCliente]
-    .map(el => el?.closest('.input-group'));
-  grupos.forEach(g => { if (g) g.classList.toggle('hidden', esMesa); });
-
-  const titulo = els.stepDatos?.querySelector('.card-title');
-  if (titulo) titulo.textContent = esMesa ? '🪑 Pedido para la mesa' : '👤 Datos para el delivery';
+  pintarModalidad();
 
   return esMesa;
+}
+function pintarModalidad() {
+  const tipo = getTipoPedido();
+  els.modalidadOpciones?.classList.toggle('hidden', tipo === 'local');
+  els.modalidadOpciones?.querySelectorAll('[data-modalidad]').forEach(btn => {
+    const on = btn.dataset.modalidad === tipo;
+    btn.classList.toggle('active', on); btn.setAttribute('aria-checked', String(on));
+  });
+  [els.inputNombre, els.inputCelular, els.inputNotas].forEach(el => el?.closest('.input-group')?.classList.toggle('hidden', tipo === 'local'));
+  [els.inputDireccion, els.mapaCliente].forEach(el => el?.closest('.input-group')?.classList.toggle('hidden', tipo !== 'delivery'));
+  const titulo = els.stepDatos?.querySelector('.card-title');
+  if (titulo) titulo.textContent = tipo === 'local' ? '🪑 Pedido para la mesa' : tipo === 'retiro' ? '🛍️ Datos para el retiro' : '👤 Datos para el delivery';
 }
 
 // Reiniciar pedido completo (nuevo pedido)
@@ -829,6 +889,7 @@ window.addEventListener('config:local:estado', (e) => {
     document.body.style.overflow = '';
   }
 });
+window.addEventListener('config:error', () => { if (pasoActual === 4) validarPaso4(); });
 
 window.addEventListener('config:local:tema', (tema) => {
   // Tema ya se aplica via firebase.js script inline
@@ -875,14 +936,8 @@ export function initUI() {
     actualizarTotales();
   });
 
-  // Modo mesa desde el QR (?mesa=N): no depende de config/mesas
-  if (mesaDeUrl()) {
-    aplicarModoPedido();
-    renderTamanos();
-    renderSabores();
-    renderBorde();
-    renderExtras();
-    // Autocompletado de datos del cliente desde localStorage
+  // Customer autofill is for delivery, never for an anonymous QR table.
+  if (!mesaDeUrl()) {
     try {
       const clienteData = localStorage.getItem('mb_cliente_v1');
       if (clienteData) {
@@ -894,6 +949,15 @@ export function initUI() {
         if (data.direccion) els.inputDireccion.value = data.direccion;
       }
     } catch (e) {}
+  }
+
+  // Modo mesa desde el QR (?mesa=N): no depende de config/mesas
+  if (mesaDeUrl()) {
+    aplicarModoPedido();
+    renderTamanos();
+    renderSabores();
+    renderBorde();
+    renderExtras();
     actualizarTotales();
     validarPaso1();
     navegarA('menu');
@@ -907,27 +971,15 @@ export function initUI() {
   }
 
   // Verificar parámetro ?mesa= (ya lo hace config:mesas listener)
+  pintarModalidad();
+  if (getPedidoPendiente()) abrirModalConfirmar();
 
   console.log('[UI] Inicializado');
-  verificarSesionCliente();
+  // Public checkout works as a guest. A saved phone is not authentication;
+  // the old unfinished login calls referenced functions that do not exist.
 }
 
 // Helpers de exportación para uso en otros módulos
-function verificarSesionCliente() {
-  try {
-    const usuario = localStorage.getItem('mb_usuario_v1');
-    if (usuario) {
-      const data = JSON.parse(usuario);
-      mostrarInterfazUsuario(data);
-      actualizarBotonPedidos();
-    } else {
-      mostrarPantallaLogin();
-    }
-  } catch (e) {
-    mostrarPantallaLogin();
-  }
-}
-
 export function getPasoActual() { return pasoActual; }
 export function getTamanoSeleccionado() { return tamanoSeleccionado; }
 export function getSaboresSeleccionados() { return [...saboresSeleccionados]; }

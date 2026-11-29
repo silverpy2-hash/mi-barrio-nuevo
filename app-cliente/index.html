@@ -154,6 +154,11 @@
     <!-- Vista: MENÚ / ARMAR PEDIDO -->
     <section id="page-menu" class="page" aria-label="Armar pedido">
       <div class="app-content">
+        <div class="segmented mb-4" role="radiogroup" aria-label="Modalidad del pedido" id="pedido-modalidad">
+          <button type="button" class="segmented-btn active" data-modalidad="delivery" role="radio" aria-checked="true">🛵 Delivery</button>
+          <button type="button" class="segmented-btn" data-modalidad="retiro" role="radio" aria-checked="false">🛍️ Retiro en local</button>
+        </div>
+        <p id="aviso-promocion" class="status-banner status-info mb-4 hidden" role="status"></p>
         <!-- Stepper de progreso -->
         <nav class="stepper" aria-label="Pasos del pedido" id="stepper-pedido">
           <div class="stepper-item active" data-step="1">

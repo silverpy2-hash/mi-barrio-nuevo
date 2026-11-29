@@ -3,44 +3,41 @@
    Estrategia: Cache First para assets estáticos, Network First para config/menu
    ========================================================================== */
 
-const CACHE_NAME = 'mi-barrio-v9';
-const STATIC_CACHE = 'mi-barrio-static-v9';
-const DYNAMIC_CACHE = 'mi-barrio-dynamic-v9';
+const CACHE_PREFIX = 'mi-barrio-cliente-';
+const STATIC_CACHE = CACHE_PREFIX + 'static-v12';
+const DYNAMIC_CACHE = CACHE_PREFIX + 'dynamic-v12';
 
 // Archivos estáticos a cachear al instalar
 const STATIC_ASSETS = [
-  '/',
-  '/index.html',
-  '/manifest.json',
-  '/css/variables.css',
-  '/css/base.css',
-  '/css/components.css',
-  '/css/layout.css',
-  '/css/themes.css',
-  '/js/firebase.js',
-  '/js/config-listener.js',
-  '/js/menu-store.js',
-  '/js/cart.js',
-  '/js/delivery.js',
-  '/js/order.js',
-  '/js/ui.js',
-  '/js/app.js',
-  'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css',
-  'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js',
-  'https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,700;9..144,900&family=Nunito:wght@400;600;700;800&display=swap'
+  './',
+  './index.html',
+  './manifest.json',
+  './css/variables.css',
+  './css/base.css',
+  './css/components.css',
+  './css/layout.css',
+  './css/themes.css',
+  './js/firebase.js',
+  './js/config-listener.js',
+  './js/menu-store.js',
+  './js/cart.js',
+  './js/delivery.js',
+  './js/order.js',
+  './js/ui.js',
+  './js/app.js'
 ];
 
 // Estrategias de cache
 const STRATEGIES = {
   // Cache First: para assets estáticos (CSS, JS, fuentes, iconos)
   cacheFirst: async (request) => {
-    const cached = await caches.match(request);
+    const cache = await caches.open(STATIC_CACHE);
+    const cached = await cache.match(request);
     if (cached) return cached;
     try {
       const response = await fetch(request);
       if (response.ok) {
-        const cache = await caches.open(STATIC_CACHE);
-        cache.put(request, response.clone());
+        await cache.put(request, response.clone());
       }
       return response;
     } catch (err) {
@@ -50,15 +47,15 @@ const STRATEGIES = {
 
   // Network First: para datos dinámicos (Firestore, config/menu, APIs)
   networkFirst: async (request) => {
+    const cache = await caches.open(DYNAMIC_CACHE);
     try {
       const response = await fetch(request);
       if (response.ok) {
-        const cache = await caches.open(DYNAMIC_CACHE);
-        cache.put(request, response.clone());
+        await cache.put(request, response.clone());
       }
       return response;
     } catch (err) {
-      const cached = await caches.match(request);
+      const cached = await cache.match(request);
       if (cached) return cached;
       return new Response(JSON.stringify({ error: 'Offline', offline: true }), {
         status: 503,
@@ -85,11 +82,8 @@ self.addEventListener('install', (event) => {
     caches.open(STATIC_CACHE).then((cache) => {
       console.log('[SW] Caching static assets');
       return cache.addAll(STATIC_ASSETS.map(url => new Request(url, { credentials: 'omit', cache: 'reload' })));
-    }).catch((err) => {
-      console.error('[SW] Install failed:', err);
-    })
+    }).then(() => self.skipWaiting())
   );
-  self.skipWaiting();
 });
 
 // Activate: limpiar caches viejos
@@ -97,12 +91,11 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) => {
       return Promise.all(
-        keys.filter((key) => key !== STATIC_CACHE && key !== DYNAMIC_CACHE)
+        keys.filter((key) => (key.startsWith(CACHE_PREFIX) || /^mi-barrio-(?:static|dynamic)-v\d+$/.test(key)) && key !== STATIC_CACHE && key !== DYNAMIC_CACHE)
             .map((key) => caches.delete(key))
       );
-    })
+    }).then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 // Fetch: enrutar según tipo de request
@@ -116,8 +109,16 @@ self.addEventListener('fetch', (event) => {
   // Ignorar extensiones de navegador, chrome-extension, etc.
   if (!url.protocol.startsWith('http')) return;
 
+  // Auth, Firestore and unrelated apps always bypass this cache, even offline.
+  const appPath = new URL('./', self.location.href).pathname;
+  if (url.origin === self.location.origin && !url.pathname.startsWith(appPath)) return;
+  if (request.mode === 'navigate') {
+    event.respondWith(fetch(request).catch(async () => (await caches.open(STATIC_CACHE)).match('./index.html')));
+    return;
+  }
+
   // 1. Assets estáticos locales (CSS, JS, HTML) -> Cache First
-  if (url.origin === location.origin &&
+  if (url.origin === self.location.origin &&
       (request.destination === 'style' ||
        request.destination === 'script' ||
        request.destination === 'document' ||
@@ -151,11 +152,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 5. Firebase / Firestore APIs -> Network First (datos dinámicos)
-  if (url.origin.includes('firebase') || url.origin.includes('googleapis.com') || url.pathname.includes('firestore')) {
-    event.respondWith(STRATEGIES.networkFirst(request));
-    return;
-  }
+  // 5. Firebase / Firestore / Auth: network only; never persist private responses.
+  if (url.hostname.endsWith('.googleapis.com') || url.hostname.endsWith('.firebaseio.com') || url.pathname.includes('firestore')) return;
 
   // 6. OSRM (cálculo delivery) -> Network First
   if (url.origin === 'https://router.project-osrm.org') {
@@ -174,8 +172,7 @@ self.addEventListener('fetch', (event) => {
     return; // No interceptar
   }
 
-  // Por defecto: Network First para todo lo demás
-  event.respondWith(STRATEGIES.networkFirst(request));
+  // Everything else goes straight to the network, never into a generic cache.
 });
 
 // Background Sync para pedidos offline (futuro)

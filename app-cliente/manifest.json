@@ -7,7 +7,7 @@
   "orientation": "portrait-primary",
   "background_color": "#fcf8f2",
   "theme_color": "#c8321f",
-  "scope": "/",
+  "scope": "/app-cliente/",
   "lang": "es-PY",
   "dir": "ltr",
   "icons": [
@@ -31,14 +31,14 @@
       "name": "Nuevo pedido",
       "short_name": "Pedir",
       "description": "Hacer un pedido nuevo",
-      "url": "/?page=menu",
+      "url": "/app-cliente/?page=menu",
       "icons": [{ "src": "assets/icons/icon-192.svg", "sizes": "192x192", "type": "image/svg+xml" }]
     },
     {
       "name": "Información",
       "short_name": "Info",
       "description": "Horarios, delivery y contacto",
-      "url": "/?page=info",
+      "url": "/app-cliente/?page=info",
       "icons": [{ "src": "assets/icons/icon-192.svg", "sizes": "192x192", "type": "image/svg+xml" }]
     }
   ],

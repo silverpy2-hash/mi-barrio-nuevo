@@ -14,6 +14,8 @@ let mesasConfig = null;
 let unsubLocal = null;
 let unsubMenu = null;
 let unsubMesas = null;
+let localListo = false;
+let timerEstado = null;
 
 // Caché local del menú: permite pintar los tamaños al instante y refrescar con Firestore.
 const MENU_CACHE_KEY = 'mb_menu_v1';
@@ -48,6 +50,9 @@ function normLocal(d) {
     manualHasta: Number(d.manualHasta) || null,
     horarios: d.horarios || {},
     mensaje: d.mensaje || '',
+    descuentoWeb: d.descuentoWeb || null,
+    descuentoWebRetiro: d.descuentoWebRetiro || null,
+    deliveryCobrar: !(d.delivery && d.delivery.cobrar === false),
     agotados: Array.isArray(d.agotados) ? d.agotados.map(String) : [],
     tema: ['clasico', 'bonito', 'noche'].indexOf(d.tema) >= 0 ? d.tema : 'clasico',
     delivery: (d.delivery && Array.isArray(d.delivery.tramos))
@@ -95,9 +100,12 @@ function emit(eventName, detail) {
 
 // Iniciar listeners
 export function iniciarConfigListeners() {
+  detenerConfigListeners();
+  localListo = false;
   // config/local
-  unsubLocal = onSnapshot(doc(db, 'config', 'local'), (snap) => {
+  unsubLocal = onSnapshot(doc(db, 'config', 'local'), { includeMetadataChanges: true }, (snap) => {
     localConfig = normLocal(snap.exists() ? snap.data() : {});
+    localListo = !snap.metadata.fromCache;
     // Aplicar tema
     if (window.aplicarTemaCliente) window.aplicarTemaCliente(localConfig.tema);
     // Emitir eventos
@@ -108,6 +116,7 @@ export function iniciarConfigListeners() {
     emit('config:local:tema', localConfig.tema);
     // Refrescar estado cada 20s (para cambios de horario)
   }, (err) => {
+    localListo = false;
     console.error('[Config] Error escuchando local:', err);
     emit('config:error', { source: 'local', error: err });
   });
@@ -145,7 +154,7 @@ export function iniciarConfigListeners() {
   }
 
   // Timer para refrescar estado del local (horarios)
-  setInterval(() => {
+  timerEstado = setInterval(() => {
     if (localConfig) {
       emit('config:local:estado', estadoLocal(localConfig, Date.now()));
     }
@@ -159,11 +168,18 @@ export function detenerConfigListeners() {
   if (unsubLocal) { unsubLocal(); unsubLocal = null; }
   if (unsubMenu) { unsubMenu(); unsubMenu = null; }
   if (unsubMesas) { unsubMesas(); unsubMesas = null; }
+  if (timerEstado !== null) { clearInterval(timerEstado); timerEstado = null; }
+  localListo = false;
   console.log('[Config] Listeners detenidos');
 }
 
 // Getters
 export function getLocalConfig() { return localConfig; }
+export function getConfigLocalLista() { return localListo; }
+export function getPorcentajeDescuento(tipo) {
+  const promo = tipo === 'delivery' ? localConfig?.descuentoWeb : localConfig?.descuentoWebRetiro;
+  return promo?.activo === true && [10, 15, 20, 25].includes(promo.porcentaje) ? promo.porcentaje : 0;
+}
 export function getMenuConfig() { return menuConfig; }
 export function getMesasConfig() { return mesasConfig; }
 export function getEstadoLocal() { return localConfig ? estadoLocal(localConfig, Date.now()) : { abierto: true, modo: 'libre', hasta: null }; }
@@ -183,7 +199,7 @@ export function getTramosDelivery() {
 
 export function costoDeliveryPorKm(km) {
   if (!(km >= 0)) return null;
-  for (const t of getTramosDelivery()) if (km <= t.max + 1e-9) return t.costo;
+  for (const t of getTramosDelivery()) if (km <= t.max + 1e-9) return localConfig?.deliveryCobrar === false ? 0 : t.costo;
   return null;
 }
 

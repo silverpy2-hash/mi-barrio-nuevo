@@ -3,8 +3,9 @@
    Carrito de compras en memoria (sin persistencia entre visitas)
    ========================================================================== */
 
-import { suscribir as suscribirMenu, getPrecioPizza, getPrecioExtra, getNombreExtra, getNombreTamano, getNombreCortoTamano, getPrecioBorde } from './menu-store.js';
+import { suscribir as suscribirMenu, getPrecioPizza, getPrecioExtra, getNombreExtra, getNombreTamano, getNombreCortoTamano, getPrecioBorde, calcularCategoriaSabores } from './menu-store.js';
 import { getDeliveryCosto } from './delivery.js';
+import { getPorcentajeDescuento } from './config-listener.js';
 
 const STORAGE_KEY = 'mb_carrito_v1';
 
@@ -35,14 +36,17 @@ function getState() {
   const subtotalPizzas = pizzas.reduce((a, p) => a + (p.precio || 0), 0);
   const subtotalExtras = Object.entries(extrasCantidades).reduce((a, [id, cant]) => a + (getPrecioExtra(id) * (cant || 0)), 0);
   const subtotal = subtotalPizzas + subtotalExtras;
-  const total = Math.max(0, subtotal - descuento);
+  const porcentajeDescuento = getPorcentajeDescuento(tipoPedido);
+  const descuentoActual = porcentajeDescuento ? Math.round(subtotalPizzas * porcentajeDescuento / 100) : descuento;
+  const total = Math.max(0, subtotal - descuentoActual);
 
   return {
     pizzas: [...pizzas],
     extrasCantidades: { ...extrasCantidades },
     mesaActual,
     tipoPedido,
-    descuento,
+    descuento: descuentoActual,
+    porcentajeDescuento,
     subtotalPizzas,
     subtotalExtras,
     subtotal,
@@ -57,7 +61,7 @@ export function getPizzas() { return [...pizzas]; }
 export function getExtrasCantidades() { return { ...extrasCantidades }; }
 export function getMesaActual() { return mesaActual; }
 export function getTipoPedido() { return tipoPedido; }
-export function getDescuento() { return descuento; }
+export function getDescuento() { return getState().descuento; }
 export function getTotales() {
   const s = getState();
   return { subtotal: s.subtotal, descuento: s.descuento, total: s.total };
@@ -66,7 +70,7 @@ export function getTotales() {
 export function getTotalesConDelivery() {
   const s = getState();
   const envio = tipoPedido === 'delivery' ? (getDeliveryCosto() || 0) : 0;
-  return { subtotal: s.subtotal, descuento: s.descuento, envio, total: s.total + envio };
+  return { subtotal: s.subtotal, subtotalPizzas: s.subtotalPizzas, descuento: s.descuento, porcentajeDescuento: s.porcentajeDescuento, envio, total: s.total + envio };
 }
 
 // --- ACCIONES ---
@@ -149,13 +153,14 @@ export function formatearParaPedido(deliveryCosto = 0, distanciaKm = null) {
     tamano: p.tamano,
     nombre: getNombreTamano(p.tamano),
     sabores: [...p.sabores],
+    categoria: calcularCategoriaSabores(p.sabores),
     borde: !!p.borde,
     precio: p.precio
   }));
 
   const extrasFormateados = Object.entries(extrasCantidades)
     .filter(([, cant]) => cant > 0)
-    .map(([id, cantidad]) => ({ item: getNombreExtra(id), cantidad }));
+    .map(([id, cantidad]) => ({ item: getNombreExtra(id), cantidad, precioUnitario: getPrecioExtra(id) }));
 
   const clienteBase = {
     nombre: '', // Se llena en checkout
@@ -173,14 +178,12 @@ export function formatearParaPedido(deliveryCosto = 0, distanciaKm = null) {
   return {
     local: 'mi-barrio',
     estado: 'nuevo',
-    tipo: tipoPedido,
-    mesa: tipoPedido === 'local' ? mesaActual : null,
-    origen: 'cliente',
-    pago: null, // Se define en checkout
-    pagado: false,
-    descuento,
+    // Same public contract as index.html. A QR keeps its table/origin;
+    // tipo:local and pagado are administrator-only fields in current rules.
+    ...(tipoPedido === 'local' ? { mesa: mesaActual, origen: 'qr' } : { tipo: tipoPedido, origen: 'web' }),
+    ...(state.descuento > 0 ? { descuento: state.descuento, porcentajeDescuento: state.porcentajeDescuento } : {}),
     costoDelivery: envio,
-    distanciaKm: distanciaKm ? Number(distanciaKm.toFixed(2)) : null,
+    distanciaKm: tipoPedido === 'delivery' && distanciaKm != null ? Number(distanciaKm.toFixed(2)) : null,
     cliente: clienteBase,
     pizzas: pizzasFormateadas,
     extras: extrasFormateados,
@@ -206,6 +209,7 @@ export function generarMensajeWhatsApp(datosCliente, deliveryCosto = 0, distanci
   if (celular) msg += `*📞 Celular:* ${celular}\n`;
   if (direccion) msg += `*📍 Dirección:* ${direccion}\n`;
   if (enlaceMaps) msg += `*🗺️ Ubicación GPS:* ${enlaceMaps}\n`;
+  if (notas) msg += `*📝 Notas:* ${notas}\n`;
   msg += `\n---------------------------------\n\n`;
 
   if (tipoPedido === 'local' && mesaActual) msg += `*🪑 Mesa: ${mesaActual}*\n`;
@@ -226,8 +230,8 @@ export function generarMensajeWhatsApp(datosCliente, deliveryCosto = 0, distanci
   if (tipoPedido === 'delivery' && envio > 0) {
     msg += `\n*🛵 Delivery:* ${envio.toLocaleString('es-PY')} Gs${distanciaKm ? ` (${distanciaKm.toFixed(1)} km)` : ''}\n`;
   }
-  if (descuento > 0) {
-    msg += `*🎁 Descuento:* ${descuento.toLocaleString('es-PY')} Gs\n`;
+  if (state.descuento > 0) {
+    msg += `*🎁 Descuento${state.porcentajeDescuento ? ' ' + state.porcentajeDescuento + '%' : ''}:* ${state.descuento.toLocaleString('es-PY')} Gs\n`;
   }
   msg += `*💰 TOTAL A PAGAR:* ${totalConDelivery.toLocaleString('es-PY')} Gs\n`;
   // Pago se agrega en checkout
@@ -248,6 +252,7 @@ suscribirMenu(() => {
   }));
   notificar();
 });
+window.addEventListener('config:local', notificar);
 
 // Helper para getPrecioBorde (importado de menu-store al inicio del módulo)
 
