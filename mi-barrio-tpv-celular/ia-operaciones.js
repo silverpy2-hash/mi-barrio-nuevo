@@ -27,12 +27,15 @@ const numero = p => Number(p?.numero) > 0 ? Number(p.numero) : null;
 const nombre = p => String(p?.cliente?.nombre || p?.cliente || '');
 const unicos = values => [...new Set(values.filter(Boolean))];
 
+// "pedido 54", "pedido nr 54", "pedid nro. 54", "n° 54", "#54".
+const REF_NUMERO = /(?:pedidos?|pedid[oa]?|orden|ord\.?|n[°º]|nro\.?|nr\.?|numero|num\.?)\s*#?\s*(\d+)|#\s*(\d+)/g;
+
 export function resolverIds(texto, pedidos = []) {
     const t = normalizar(texto);
     const lista = (Array.isArray(pedidos) ? pedidos : []).filter(p => p?.id && estado(p) !== 'archivado');
     const match = (ids) => unicos(ids);
 
-    const numeros = unicos([...t.matchAll(/(?:pedido|orden)\s*#?(\d+)|#(\d+)/g)]
+    const numeros = unicos([...t.matchAll(REF_NUMERO)]
         .map(m => Number(m[1] || m[2])).filter(Boolean));
     if (numeros.length) {
         const ids = match(lista.filter(p => numeros.includes(numero(p))).map(p => p.id));
@@ -75,6 +78,20 @@ function detectarMetodo(t) {
     return 'efectivo';
 }
 
+// Un número solo es una orden de cobro directa: "54", "#54", "pedido nr 54",
+// "54 transferencia", "nro 54 en efectivo". El medio omitido es efectivo.
+const COBRO_NUMERO = /^(?:(?:pedidos?|pedid[oa]?|orden|ord\.?)\s*)?(?:(?:n[°º]|nro\.?|nr\.?|numero|num\.?)\s*)?#?\s*(\d{1,6})\.?(?:\s+(.*))?$/;
+const METODO_SUELTO = /^(?:en\s+|por\s+)?(?:efectivo|transferencia|pos|tarjeta|terminal)$/;
+
+function cobroPorNumero(t) {
+    const limpio = String(t).replace(/[,;]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const m = limpio.match(COBRO_NUMERO);
+    if (!m) return null;
+    const resto = String(m[2] || '').trim();
+    if (resto && !METODO_SUELTO.test(resto)) return null;
+    return { numero: Number(m[1]), metodo: detectarMetodo(resto) };
+}
+
 // Returns { operaciones } for direct execution, { pregunta } only when the
 // target order cannot be identified, or null when Claude must interpret it.
 export function parseOperacionesLocal(mensaje, pedidos = []) {
@@ -85,6 +102,14 @@ export function parseOperacionesLocal(mensaje, pedidos = []) {
     // Negated instructions are never permission to change an order, locally or via fallback.
     if (/\b(?:no|nunca|sin)\b.*\b(?:cobrar|pagar|cancelar|entregado|preparacion|camino|imprimir)\b/.test(t) && !/\bsin cobrar\b/.test(t)) {
         return { pregunta: 'No ejecuté cambios: la instrucción contiene una negación.' };
+    }
+    // El número solo (con o sin medio de pago) cobra ese pedido, sin diálogo.
+    const porNumero = cobroPorNumero(t);
+    if (porNumero) {
+        const idsNumero = resolverIds('pedido ' + porNumero.numero, pedidos);
+        return idsNumero.length
+            ? { operaciones: [{ tipo: 'cobrar', ids: idsNumero, metodo: porNumero.metodo }] }
+            : { pregunta: 'No encontré un pedido activo con el número ' + porNumero.numero + '.' };
     }
     const ids = resolverIds(t, pedidos);
     const deuda = /cuanto debe|deuda|debe la mesa|debe el cliente/.test(t);

@@ -2556,7 +2556,9 @@
                     if (!d.exists()) { const e = new Error('El pedido ya no existe.'); e.code = 'not-found'; throw e; }
                     plan = buildPaymentPlan({ cur: d.data(), metodo, isAdmin: true });
                     if (!plan.ok) { const e = new Error(plan.reason); e.code = plan.reason; throw e; }
-                    const update = { ...plan.update, cobradoEn: serverTimestamp(), ticketImpreso: false };
+                    // Solo pago + estado: las reglas publicadas aceptan esta escritura
+                    // (la misma del cobro manual). La marca de ticket va aparte.
+                    const update = { ...plan.update, cobradoEn: serverTimestamp() };
                     if (marcarEntregado && TRANSICIONES.en_camino?.includes('entregado')) update.estado = 'entregado';
                     tx.update(ref, update);
                 });
@@ -2570,7 +2572,12 @@
                 throw e;
             }
             // Ticket remoto: la PC principal lo reclama y lo imprime; nunca desde acá.
-            return { ok: true, total: plan.total, vuelto: plan.vuelto, ticketPendiente: true };
+            // Se marca FUERA de la transacción del pago (igual que el cobro manual): si
+            // las reglas no permiten ese campo junto al pago, el cobro igual queda hecho.
+            let ticketPendiente = true;
+            try { await updateDoc(doc(db, 'pedidos', p.id), { ticketImpreso: false }); }
+            catch (e) { ticketPendiente = false; }
+            return { ok: true, total: plan.total, vuelto: plan.vuelto, ticketPendiente };
         }
         async function operacionTicketIA(p, tipo) {
             if (tipo === 'ticket') await updateDoc(doc(db, 'pedidos', p.id), { ticketImpreso: false });

@@ -33,10 +33,12 @@ confirmación adicional cuando la instrucción es clara: cobrar, preparación, e
 camino, entregado, entregado y cobrado, cancelar, consultar activos/pendientes/
 deuda, ticket y comanda. Ejemplos: «Cobrar mesa 1», «Cobrar pedido 37
 transferencia», «Luján cobrar», «Mesa 2 entregar», «Luján en camino»,
-«Cancelar pedido 37». El medio de pago omitido o escrito con errores
-(«traferencia», «trasferencia», «efetivo») se resuelve localmente: por defecto
-efectivo; si se indica transferencia o POS, se usa el indicado. Solo se pregunta
-si no se puede identificar el pedido con seguridad.
+«Cancelar pedido 37». **El número del pedido solo también cobra**: «54», «#54»,
+«pedido nr 54» o «nro. 54» cobran ese pedido sin diálogo; «54 transferencia»,
+«54 en efectivo» o «54 pos» usan el medio indicado. El medio de pago omitido o
+escrito con errores («traferencia», «trasferencia», «efetivo») se resuelve
+localmente: por defecto efectivo; si se indica transferencia o POS, se usa el
+indicado. Solo se pregunta si no se puede identificar el pedido con seguridad.
 
 Las órdenes simples se resuelven en el navegador (`ia-operaciones.js`) sin
 consultar ni consumir tokens. Las ambiguas se envían a Claude con una lista
@@ -53,12 +55,17 @@ exitosa.
 
 El cobro ya no fuerza `en_camino`: un pedido entregado queda entregado, retiro y
 local conservan su estado, y delivery avanza solo al siguiente paso permitido
-(`nuevo → preparacion`, `preparacion → en_camino`, `en_camino` se mantiene). Por
-eso **no hace falta modificar ni publicar las reglas de Firestore**:
-`buildPaymentPlan` solo escribe el estado actual o una transición ya permitida
-por `estadoPermitido()`. Si aparece `Missing or insufficient permissions`, se
-informa en una sola línea y no se escribió nada; no se debilitaron reglas ni se
-publicó la propuesta `esAdminCobroHandoff()`.
+(`nuevo → preparacion`, `preparacion → en_camino`, `en_camino` se mantiene). La
+transacción del pago escribe solo las claves del cobro manual (`pago`, `pagado`,
+`recibido`, `vuelto`, `estado`, `cobradoEn`). La marca `ticketImpreso: false`
+para la impresión remota se escribe **después** y best-effort, igual que el
+cobro manual: si las reglas no aceptan ese campo, el cobro ya quedó registrado y
+la PC principal puede reimprimirlo desde el panel. `reglas_firestore (2).txt`
+incluye la regla explícita `esAdminCobro()` (solo administrador, pedido abierto,
+medio de pago válido, estado que no retrocede y claves acotadas) que cubre pago
+y marca de ticket; hay que publicarla en la consola de Firebase para que aplique.
+Si aparece `Missing or insufficient permissions`, se informa en una sola línea y
+no se escribió el cobro.
 
 Las nuevas altas IA dejan `comandaImpresa: false` explícito. El panel principal
 con **Auto ON** recupera esa comanda pendiente incluso al abrirse o al activar
@@ -208,7 +215,9 @@ reglas de Firestore durante la implementación.
 
 ## Límites
 
-- Solo crea pedidos. No cobra, no cambia estados, no cancela pedidos existentes.
+- Crea pedidos y, desde la versión 1.0.4, también gestiona pedidos existentes
+  (cobro, estados, cancelación, consultas e impresión) con las mismas
+  transacciones del TPV.
 - No aplica promociones web automáticamente: igual que el alta manual, solo
   acepta un descuento explícito con motivo.
 - El dictado depende del navegador; si no hay reconocimiento de voz, se usa el

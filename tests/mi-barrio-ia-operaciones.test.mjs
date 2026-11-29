@@ -84,6 +84,31 @@ test('no se pregunta el medio de pago; solo si falta el objetivo', () => {
         { operaciones: [{ tipo: 'consultar_pendientes', ids: [] }] });
 });
 
+test('el número solo del pedido cobra directo en efectivo o transferencia', () => {
+    assert.deepEqual(parseOperacionesLocal('25', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['a1'], metodo: 'efectivo' }] });
+    assert.deepEqual(parseOperacionesLocal('#25', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['a1'], metodo: 'efectivo' }] });
+    assert.deepEqual(parseOperacionesLocal('pedido nr 25', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['a1'], metodo: 'efectivo' }] });
+    assert.deepEqual(parseOperacionesLocal('nro. 25', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['a1'], metodo: 'efectivo' }] });
+    assert.deepEqual(parseOperacionesLocal('25 transferencia', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['a1'], metodo: 'transferencia' }] });
+    assert.deepEqual(parseOperacionesLocal('nro 26 traferencia', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['b2'], metodo: 'transferencia' }] });
+    assert.deepEqual(parseOperacionesLocal('27 en efectivo', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['c3'], metodo: 'efectivo' }] });
+    assert.deepEqual(parseOperacionesLocal('25, transferencia', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['a1'], metodo: 'transferencia' }] });
+    assert.deepEqual(parseOperacionesLocal('pedido nº 26.', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['b2'], metodo: 'efectivo' }] });
+    assert.deepEqual(parseOperacionesLocal('54', pedidos),
+        { pregunta: 'No encontré un pedido activo con el número 54.' });
+    assert.deepEqual(resolverIds('cobrar pedid nr 27', pedidos), ['c3']);
+    assert.equal(parseOperacionesLocal('2 pizzas', pedidos), null);
+});
+
 test('a Claude solo van candidatos compactos y sin PII', () => {
     const candidatos = candidatosParaIA('mesa 1 cobrar POS', pedidos);
     assert.equal(candidatos.length, 3);
@@ -116,7 +141,7 @@ test('cobro respeta la entrega y rechaza cobros duplicados o cancelados', () => 
 });
 
 function operations(initial) {
-    const docs = new Map(initial.map(p => [p.id, structuredClone(p)])), writes = [];
+    const docs = new Map(initial.map(p => [p.id, structuredClone(p)])), writes = [], tickets = [];
     const html = read('mi-barrio-tpv-celular/index.html');
     const start = html.indexOf('function etiquetaPedido(p)');
     const end = html.indexOf('async function cambiarPago', start);
@@ -128,9 +153,9 @@ function operations(initial) {
         doc: (_, collection, id) => ({ id }), serverTimestamp: () => 123,
         runTransaction: async (_, cb) => cb({ get: async ref => ({ id: ref.id, exists: () => docs.has(ref.id), data: () => structuredClone(docs.get(ref.id)) }),
             update: (ref, update) => { writes.push(update); docs.set(ref.id, { ...docs.get(ref.id), ...update }); } }),
-        updateDoc: async () => { throw Error('Payment and print queue must be one transaction'); } });
+        updateDoc: async (ref, update) => { tickets.push(update); docs.set(ref.id, { ...docs.get(ref.id), ...update }); } });
     vm.runInContext(html.slice(start, end), context);
-    return { docs, writes, run: (tipo, ids) => context.ejecutarOperacionesIA([{ tipo, ids, metodo: 'efectivo' }]) };
+    return { docs, writes, tickets, run: (tipo, ids) => context.ejecutarOperacionesIA([{ tipo, ids, metodo: 'efectivo' }]) };
 }
 test('IA rejects a cancelled payment instead of claiming that it was already paid', async () => {
     const o = operations([{ ...pedidos[0], estado: 'cancelado' }]);
@@ -143,11 +168,13 @@ test('IA delivered-and-paid finishes an already-paid order without charging or p
     assert.equal(result.ok, true); assert.equal(o.docs.get('a1').estado, 'entregado');
     assert.equal(o.writes.length, 1); assert.equal('pagado' in o.writes[0], false);
 });
-test('IA commits payment and ticket queue together, and reports partial failures honestly', async () => {
+test('IA cobra en una transacción y deja la marca de ticket aparte', async () => {
     const o = operations([{ ...pedidos[0] }, { ...pedidos[1], estado: 'cancelado' }]);
     const result = await o.run('cobrar', ['a1', 'b2']);
     assert.equal(result.ok, false); assert.match(result.mensaje, /cobrado.*No se pudo/);
-    assert.equal(o.writes.length, 1); assert.equal(o.writes[0].pagado, true); assert.equal(o.writes[0].ticketImpreso, false);
+    assert.equal(o.writes.length, 1); assert.equal(o.writes[0].pagado, true);
+    assert.equal('ticketImpreso' in o.writes[0], false);
+    assert.equal(o.tickets.length, 1); assert.equal(o.tickets[0].ticketImpreso, false);
 });
 test('IA pending payments include delivered-unpaid orders and exclude cancelled debts', async () => {
     const o = operations([{ ...pedidos[0], estado: 'entregado' }, { ...pedidos[1], estado: 'cancelado' }]);

@@ -61,6 +61,27 @@ service cloud.firestore {
           || (de == 'cancelado'   && a == 'archivado');
     }
 
+    // COBRO del administrador: registra el pago de un pedido abierto sin retroceder
+    // su estado. Cubre exactamente la escritura del TPV y de Mi Barrio IA (pago,
+    // vuelto y, opcionalmente, la marca de ticket) y no habilita nada para otros
+    // roles ni para pedidos ya cerrados en caja.
+    function esAdminCobro() {
+      let prev = resource.data;
+      let next = request.resource.data;
+      let desde = prev.get('estado', 'nuevo');
+      let hasta = next.get('estado', 'nuevo');
+      return esAdmin()
+        && !mantenimientoActivo('ventas')
+        && prev.get('cierreId', null) == null
+        && prev.get('pagado', false) == false
+        && next.get('pagado', false) == true
+        && next.get('pago', '') in ['efectivo', 'transferencia', 'pos']
+        && (hasta == desde || estadoPermitido(desde, hasta))
+        && next.diff(prev).affectedKeys().hasOnly([
+             'estado', 'pago', 'pagado', 'cobradoEn', 'recibido', 'vuelto',
+             'ticketImpreso', 'estadoActualizado']);
+    }
+
     // Optional web-promotion snapshot; legacy orders remain valid without it.
     // Existing rules trust client prices; this does not make them server-authoritative.
     function descuentoWebValido() {
@@ -129,6 +150,11 @@ service cloud.firestore {
                     && resource.data.get('cierreId', null) == null
                     && (request.resource.data.estado == resource.data.estado
                         || estadoPermitido(resource.data.estado, request.resource.data.estado));
+
+      // COBRO explícito del administrador (TPV / Mi Barrio IA). Se mantiene además
+      // de la regla general para que un cobro con la marca de ticket incluida
+      // nunca dependa de que la regla general esté publicada tal cual.
+      allow update: if esAdminCobro();
 
       // BORRAR: solo el administrador.
       allow delete: if puedeBorrarDatos('ventas') || (esAdmin()
