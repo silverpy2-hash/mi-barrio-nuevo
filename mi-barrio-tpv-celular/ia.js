@@ -1070,23 +1070,24 @@ export function createMiBarrioIA(context = {}) {
         try {
             const result = await context.ejecutarOperaciones(operaciones);
             if (currentRevision !== revision) return;
-            const mensaje = text(result?.mensaje, 800) || 'Operación finalizada.';
-            if (result?.ok !== false) input.value = ''; // evita repetir un cobro al volver a interpretar
-            state.draft = { accion: 'no_entendido', mensaje };
-            state.raw = null;
+            const mensaje = text(result?.mensaje, 300) || 'Operación finalizada.';
+            const ok = result?.ok !== false;
+            state.draft = null; state.raw = null; state.contextDraft = null;
+            preview.innerHTML = '';
             clearUnconfirmedReply();
-            setStatus(mensaje, result?.ok === false ? 'error' : 'ok');
-            if (typeof context.mostrarToast === 'function' && result?.ok !== false) context.mostrarToast(mensaje);
-            renderPreview(); renderReply();
+            if (ok) input.value = ''; // evita repetir un cobro al volver a interpretar
+            setStatus(mensaje, ok ? 'ok' : 'error');
+            renderReply();
         } catch (e) {
             if (currentRevision !== revision) return;
             const mensaje = 'No se pudo completar la operación: ' + (e && e.message ? e.message : 'error');
-            state.draft = { accion: 'no_entendido', mensaje };
-            state.raw = null;
+            state.draft = null; state.raw = null; state.contextDraft = null;
+            preview.innerHTML = '';
+            clearUnconfirmedReply();
             setStatus(mensaje, 'error');
-            renderPreview();
+            renderReply();
         } finally {
-            if (currentRevision === revision) { state.loading = false; renderPreview(); renderReply(); updateBusy(); }
+            if (currentRevision === revision) { state.loading = false; renderReply(); updateBusy(); }
         }
     }
 

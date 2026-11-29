@@ -13,11 +13,11 @@ export function normalizar(texto) {
         .replace(/\bpaga\b|\bpagar\b|\bpagado\b/g, 'pagar')
         .replace(/\bcanselar\b|\banular\b/g, 'cancelar')
         .replace(/\bpreparasion\b/g, 'preparacion')
-        .replace(/\btransferensia\b/g, 'transferencia')
-        .replace(/\befectibo\b/g, 'efectivo')
+        .replace(/\btransferensia\b|\btraferencia\b|\btrasferencia\b/g, 'transferencia')
+        .replace(/\befectibo\b|\befetivo\b/g, 'efectivo')
         .replace(/\btiket\b|\btiquet\b/g, 'ticket')
         .replace(/\brecivo\b|\bfactura\b/g, 'ticket')
-        .replace(/\bentregue\b/g, 'entregado');
+        .replace(/\bentregue\b|\bentregar\b|\bentregui\b/g, 'entregado');
 }
 
 const estado = p => String(p?.estado || 'nuevo');
@@ -70,12 +70,12 @@ export function resolverIds(texto, pedidos = []) {
 function detectarMetodo(t) {
     if (/\bpos\b|terminal|tarjeta/.test(t)) return 'pos';
     if (/transferencia/.test(t)) return 'transferencia';
-    if (/efectivo|billete|cash/.test(t)) return 'efectivo';
-    return null;
+    // Cash is the default: never ask again when the method was not dictated.
+    return 'efectivo';
 }
 
-// Returns { operaciones } for direct execution, { pregunta } when a required
-// datum is missing, or null when the command should be interpreted by Claude.
+// Returns { operaciones } for direct execution, { pregunta } only when the
+// target order cannot be identified, or null when Claude must interpret it.
 export function parseOperacionesLocal(mensaje, pedidos = []) {
     const t = normalizar(mensaje);
     if (!t) return null;
@@ -106,19 +106,19 @@ export function parseOperacionesLocal(mensaje, pedidos = []) {
     }
 
     const estados = [entregado, preparacion, enCamino, cancelar].filter(Boolean).length;
-    if (!ids.length || (cobrar ? 0 : estados) > 1) return null;
+    if (!ids.length) {
+        return (cobrar || cancelar || preparacion || enCamino || entregado)
+            ? { pregunta: '¿De qué pedido, mesa o cliente?' }
+            : null;
+    }
+    if ((cobrar ? 0 : estados) > 1) return null;
 
+    const metodo = detectarMetodo(t);
     if (cobrar && entregado) {
-        const metodo = detectarMetodo(t);
-        return metodo
-            ? { operaciones: [{ tipo: 'entregado_cobrado', ids, metodo }] }
-            : { pregunta: '¿En efectivo, transferencia o POS?' };
+        return { operaciones: [{ tipo: 'entregado_cobrado', ids, metodo }] };
     }
     if (cobrar) {
-        const metodo = detectarMetodo(t);
-        return metodo
-            ? { operaciones: [{ tipo: 'cobrar', ids, metodo }] }
-            : { pregunta: '¿En efectivo, transferencia o POS?' };
+        return { operaciones: [{ tipo: 'cobrar', ids, metodo }] };
     }
     if (cancelar) return { operaciones: [{ tipo: 'cancelar', ids }] };
     if (preparacion) return { operaciones: [{ tipo: 'preparacion', ids }] };
@@ -159,7 +159,9 @@ export function validarOperacionesIA(operaciones, pedidos = []) {
     const salida = [];
     for (const op of operaciones.slice(0, 25)) {
         if (!op || !TIPOS_OPERACION.includes(op.tipo)) return [];
-        const metodo = op.metodo == null ? null : String(op.metodo);
+        const metodo = op.metodo == null
+            ? (['cobrar', 'entregado_cobrado'].includes(op.tipo) ? 'efectivo' : null)
+            : String(op.metodo);
         if (metodo && !METODOS_PAGO.includes(metodo)) return [];
         const ids = unicos((Array.isArray(op.ids) ? op.ids : [])
             .map(id => String(id || '').replace(/^numero:/, '')).filter(Boolean));

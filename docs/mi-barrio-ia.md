@@ -29,12 +29,14 @@ cocina ni impresión.
 ## Gestión de pedidos (1.0.4)
 
 Desde el mismo campo se pueden ejecutar órdenes sobre pedidos existentes, sin
-confirmación adicional cuando la instrucción es clara: cobrar (efectivo,
-transferencia o POS), preparación, en camino, entregado, entregado y cobrado,
-cancelar, consultar activos/pendientes/deuda, ticket y comanda. Ejemplos:
-«Mesa 1 cobrar en efectivo», «Luján en camino», «Cancelar pedido 25»,
-«Cuánto debe la mesa 1», «Todos los delivery en camino». Solo se pregunta si
-falta el medio de pago o hay varias coincidencias posibles.
+confirmación adicional cuando la instrucción es clara: cobrar, preparación, en
+camino, entregado, entregado y cobrado, cancelar, consultar activos/pendientes/
+deuda, ticket y comanda. Ejemplos: «Cobrar mesa 1», «Cobrar pedido 37
+transferencia», «Luján cobrar», «Mesa 2 entregar», «Luján en camino»,
+«Cancelar pedido 37». El medio de pago omitido o escrito con errores
+(«traferencia», «trasferencia», «efetivo») se resuelve localmente: por defecto
+efectivo; si se indica transferencia o POS, se usa el indicado. Solo se pregunta
+si no se puede identificar el pedido con seguridad.
 
 Las órdenes simples se resuelven en el navegador (`ia-operaciones.js`) sin
 consultar ni consumir tokens. Las ambiguas se envían a Claude con una lista
@@ -44,8 +46,19 @@ transacciones y transiciones del TPV: `buildPaymentPlan` revalida el documento
 fresco para evitar cobros duplicados y el alta de un cobro deja
 `ticketImpreso: false` para que la PC principal reclame e imprima el ticket.
 La impresión local sigue desactivada en celular/extensión; las comandas se
-piden con `comandaImpresa: false`. La respuesta informa cada operación lograda
-y cada fallo por separado.
+piden con `comandaImpresa: false`. La respuesta se muestra en una sola línea
+breve, por ejemplo `✅ Mesa 1 cobrada en efectivo.`; si falla, se muestra una
+sola vez el motivo. El campo de instrucciones se limpia solo tras una operación
+exitosa.
+
+El cobro ya no fuerza `en_camino`: un pedido entregado queda entregado, retiro y
+local conservan su estado, y delivery avanza solo al siguiente paso permitido
+(`nuevo → preparacion`, `preparacion → en_camino`, `en_camino` se mantiene). Por
+eso **no hace falta modificar ni publicar las reglas de Firestore**:
+`buildPaymentPlan` solo escribe el estado actual o una transición ya permitida
+por `estadoPermitido()`. Si aparece `Missing or insufficient permissions`, se
+informa en una sola línea y no se escribió nada; no se debilitaron reglas ni se
+publicó la propuesta `esAdminCobroHandoff()`.
 
 Las nuevas altas IA dejan `comandaImpresa: false` explícito. El panel principal
 con **Auto ON** recupera esa comanda pendiente incluso al abrirse o al activar

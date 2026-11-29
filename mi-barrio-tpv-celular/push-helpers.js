@@ -72,11 +72,14 @@ export function buildGenericNotification(payload = {}) {
 }
 
 // ===== Payment (cobro) effect =====
-// Project invariant (spec, all order types): a PAID order belongs in the delivery
-// flow — it moves to en_camino regardless of tipo (delivery/retiro/local) and
-// regardless of the previous stage. Retiro/local keep their tipo/origen; only the
-// estado changes so the repartidor app (which filters estado == 'en_camino') sees
-// every paid order.
+// The payment is recorded independently of the delivery stage:
+//  - a delivered order stays entregado;
+//  - retiro/local orders keep their current state (never en_camino);
+//  - delivery orders follow the existing forward flow:
+//    nuevo -> preparacion, preparacion -> en_camino, en_camino stays, entregado stays.
+// Every target is either the current state or a transition already allowed by
+// estadoPermitido() in the live Firestore rules, so no rules change is needed.
+// tipo/origen are never rewritten.
 //
 // buildPaymentPlan is authoritative: callers MUST pass the LATEST document data
 // (read inside the transaction), not the list snapshot, so a stale view cannot
@@ -87,7 +90,7 @@ export function buildPaymentPlan({ cur, metodo, recibido, isAdmin } = {}) {
     if (!isAdmin) return { ok: false, reason: 'not-admin' };
     const latest = cur && typeof cur === 'object' ? cur : {};
     if (latest.pagado === true) return { ok: false, reason: 'already-paid' };
-    const estado = String(latest.estado || '');
+    const estado = String(latest.estado || 'nuevo');
     if (estado === 'cancelado' || estado === 'archivado') {
         return { ok: false, reason: 'not-chargeable' };
     }
@@ -103,17 +106,23 @@ export function buildPaymentPlan({ cur, metodo, recibido, isAdmin } = {}) {
         if (rec < t) return { ok: false, reason: 'efectivo-incompleto', falta: t - rec };
     }
     const vuelto = efectivo ? rec - t : 0;
+    const tipoPedido = String(latest.tipo || '').toLowerCase();
+    const esDelivery = tipoPedido === 'delivery';
+    let estadoDestino = estado;
+    if (estado !== 'entregado' && esDelivery) {
+        if (estado === 'preparacion' || estado === 'en_camino') estadoDestino = 'en_camino';
+        else if (estado === 'nuevo') estadoDestino = 'preparacion';
+    }
     return {
         ok: true,
-        // Exactly the payment metadata keys allowed by the proposed admin rule
-        // (pago, pagado, cobradoEn, recibido, vuelto, estado). cobradoEn is added by
-        // the caller with serverTimestamp(); nothing else is written by a payment.
+        // Payment + delivery-state keys only. cobradoEn is added by the caller
+        // with serverTimestamp(); nothing else is written by a payment.
         update: {
             pago: m,
             pagado: true,
             recibido: efectivo ? rec : null,
             vuelto: efectivo ? vuelto : null,
-            estado: 'en_camino',
+            estado: estadoDestino,
         },
         vuelto,
         total: t,

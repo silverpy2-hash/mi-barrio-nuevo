@@ -20,6 +20,8 @@ test('dictado y errores de escritura se normalizan', () => {
     assert.equal(normalizar('Canselar pedido 25'), 'cancelar pedido 25');
     assert.equal(normalizar('Es un tiquet de Luján'), 'es un ticket de lujan');
     assert.equal(normalizar('Preparasion, entregue'), 'preparacion, entregado');
+    assert.equal(normalizar('Cobrar con traferencia y efetivo'), 'cobrar con transferencia y efectivo');
+    assert.equal(normalizar('Mesa 2 entregar'), 'mesa 2 entregado');
 });
 
 test('identificación por pedido, mesa, nombre y grupo', () => {
@@ -47,11 +49,19 @@ test('órdenes claras se ejecutan sin confirmación', () => {
         { operaciones: [{ tipo: 'en_camino', ids: ['a1'] }] });
 });
 
-test('solo se pregunta si falta el medio de pago o el objetivo', () => {
+test('no se pregunta el medio de pago; solo si falta el objetivo', () => {
     assert.deepEqual(parseOperacionesLocal('Mesa 1 entregado y cobrado', pedidos),
-        { pregunta: '¿En efectivo, transferencia o POS?' });
+        { operaciones: [{ tipo: 'entregado_cobrado', ids: ['b2'], metodo: 'efectivo' }] });
     assert.deepEqual(parseOperacionesLocal('Mesa 1 cobrar', pedidos),
-        { pregunta: '¿En efectivo, transferencia o POS?' });
+        { operaciones: [{ tipo: 'cobrar', ids: ['b2'], metodo: 'efectivo' }] });
+    assert.deepEqual(parseOperacionesLocal('Cobrar pedido 25 traferencia', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['a1'], metodo: 'transferencia' }] });
+    assert.deepEqual(parseOperacionesLocal('Luján cobrar', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['a1'], metodo: 'efectivo' }] });
+    assert.deepEqual(parseOperacionesLocal('Mesa 2 entregar', pedidos),
+        { operaciones: [{ tipo: 'entregado', ids: ['c3'] }] });
+    assert.deepEqual(parseOperacionesLocal('Cobrar', pedidos),
+        { pregunta: '¿De qué pedido, mesa o cliente?' });
     assert.deepEqual(parseOperacionesLocal('Imprimime el ticket de mesa 2', pedidos),
         { operaciones: [{ tipo: 'ticket', ids: ['c3'] }] });
     assert.deepEqual(parseOperacionesLocal('Cuánto debe la mesa 1', pedidos),
@@ -75,14 +85,17 @@ test('operaciones devueltas por IA se validan antes de ejecutarse', () => {
     assert.deepEqual(validarOperacionesIA([{ tipo: 'cobrar', ids: ['b2'], metodo: 'cheque' }], pedidos), []);
     assert.deepEqual(validarOperacionesIA([{ tipo: 'cobrar', ids: ['inexistente'], metodo: 'pos' }], pedidos), []);
     assert.deepEqual(validarOperacionesIA([{ tipo: 'borrar', ids: ['b2'] }], pedidos), []);
+    assert.equal(validarOperacionesIA([{ tipo: 'cobrar', ids: ['b2'] }], pedidos)[0].metodo, 'efectivo');
 });
 
-test('cobro pasa a en_camino y rechaza cobros duplicados o cancelados', () => {
-    const fresco = { estado: 'entregado', pagado: false, total: 50000 };
+test('cobro respeta la entrega y rechaza cobros duplicados o cancelados', () => {
+    const fresco = { estado: 'preparacion', pagado: false, total: 50000, tipo: 'delivery' };
     const plan = buildPaymentPlan({ cur: fresco, metodo: 'transferencia', isAdmin: true });
     assert.equal(plan.ok, true);
     assert.equal(plan.update.estado, 'en_camino');
     assert.equal(plan.update.pagado, true);
+    assert.equal(buildPaymentPlan({ cur: { ...fresco, estado: 'entregado' }, metodo: 'efectivo', isAdmin: true }).update.estado, 'entregado');
+    assert.equal(buildPaymentPlan({ cur: { ...fresco, tipo: 'local' }, metodo: 'efectivo', isAdmin: true }).update.estado, 'preparacion');
     assert.equal(buildPaymentPlan({ cur: { ...fresco, pagado: true }, metodo: 'efectivo', isAdmin: true }).reason, 'already-paid');
     assert.equal(buildPaymentPlan({ cur: { ...fresco, estado: 'cancelado' }, metodo: 'efectivo', isAdmin: true }).reason, 'not-chargeable');
 });
@@ -97,6 +110,23 @@ test('adaptador usa transacciones, transiciones e impresión remota', () => {
     assert.ok(adapter.includes('comandaImpresa: false'));
     assert.ok(!adapter.includes('imprimirTicketAuto('));
     assert.ok(!adapter.includes('imprimirTicket('));
+    assert.ok(adapter.includes('pagoTextoIA'));
+    assert.ok(adapter.includes("'✅ '"));
+    assert.ok(adapter.includes('reglas-rechazaron'));
+    assert.ok(!adapter.includes('ticket en cola de impresión'));
+});
+
+test('ejecutar operaciones deja una sola línea y sin avisos duplicados', () => {
+    const js = read('mi-barrio-tpv-celular/ia.js');
+    const start = js.indexOf('async function ejecutarOperaciones(');
+    const end = js.indexOf('async function confirmar()', start);
+    assert.ok(start > 0 && end > start);
+    const body = js.slice(start, end);
+    assert.ok(body.includes("preview.innerHTML = ''"));
+    assert.ok(!body.includes('renderPreview()'));
+    assert.ok(!body.includes('mostrarToast'));
+    assert.ok(!body.includes("accion: 'no_entendido'"));
+    assert.ok(body.includes("input.value = ''"));
 });
 
 test('endpoint limita candidatos y valida la respuesta de operaciones', async () => {

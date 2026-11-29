@@ -2519,6 +2519,14 @@
 
         // ===== Mi Barrio IA: adaptador de operaciones sobre funciones existentes =====
         function etiquetaPedido(p) { return (p.numero ? numeroCorto(p) : (p.cliente?.nombre || 'pedido')); }
+        function etiquetaCobroIA(p) {
+            if (p.mesa) return 'Mesa ' + p.mesa;
+            return 'Pedido ' + (p.numero ? numeroCorto(p) : (p.cliente?.nombre || ''));
+        }
+        function pagoTextoIA(metodo) {
+            if (metodo === 'transferencia' || metodo === 'pos') return 'por ' + (PAGOS[metodo]?.label || metodo);
+            return 'en efectivo';
+        }
         function resolverPedidosIA(ids = []) {
             const selected = new Set(ids.map(id => String(id)));
             return pedidos.filter(p => selected.has(String(p.id)) ||
@@ -2540,16 +2548,25 @@
             const uidTx = (auth.currentUser && auth.currentUser.uid) || usuarioUid;
             if (!isAdminUid(uidTx)) return { ok: false, reason: 'not-admin' };
             let plan = null;
-            await runTransaction(db, async (tx) => {
-                const ref = doc(db, 'pedidos', p.id);
-                const d = await tx.get(ref);
-                if (!d.exists()) { const e = new Error('El pedido ya no existe.'); e.code = 'not-found'; throw e; }
-                plan = buildPaymentPlan({ cur: d.data(), metodo, isAdmin: true });
-                if (!plan.ok) { const e = new Error(plan.reason); e.code = plan.reason; throw e; }
-                const update = { ...plan.update, cobradoEn: serverTimestamp() };
-                if (marcarEntregado && TRANSICIONES.en_camino?.includes('entregado')) update.estado = 'entregado';
-                tx.update(ref, update);
-            });
+            try {
+                await runTransaction(db, async (tx) => {
+                    const ref = doc(db, 'pedidos', p.id);
+                    const d = await tx.get(ref);
+                    if (!d.exists()) { const e = new Error('El pedido ya no existe.'); e.code = 'not-found'; throw e; }
+                    plan = buildPaymentPlan({ cur: d.data(), metodo, isAdmin: true });
+                    if (!plan.ok) { const e = new Error(plan.reason); e.code = plan.reason; throw e; }
+                    const update = { ...plan.update, cobradoEn: serverTimestamp() };
+                    if (marcarEntregado && TRANSICIONES.en_camino?.includes('entregado')) update.estado = 'entregado';
+                    tx.update(ref, update);
+                });
+            } catch (e) {
+                if (e && e.code === 'permission-denied') {
+                    const error = new Error('rechazado por las reglas de Firestore');
+                    error.code = 'reglas-rechazaron';
+                    throw error;
+                }
+                throw e;
+            }
             // Ticket remoto: la PC principal lo reclama y lo imprime; nunca desde acá.
             let ticketPendiente = true;
             try { await updateDoc(doc(db, 'pedidos', p.id), { ticketImpreso: false }); }
@@ -2588,28 +2605,26 @@
                             const r = await cobrarIA(p, op.metodo, op.tipo === 'entregado_cobrado');
                             if (!r.ok) {
                                 if (r.reason === 'already-paid' && op.tipo === 'entregado_cobrado' && await transicionIA(p.id, 'entregado')) {
-                                    hechos.push(etiquetaPedido(p) + ' ya cobrado, marcado entregado');
+                                    hechos.push(etiquetaPedido(p) + ' entregado');
                                 } else {
-                                    fallidos.push(etiquetaPedido(p) + ': ' + (r.reason || 'no se pudo cobrar'));
+                                    fallidos.push(r.reason || 'no se pudo cobrar');
                                 }
                             } else {
-                                hechos.push(etiquetaPedido(p) + ' cobrado' + (r.ticketPendiente
-                                    ? ' · ticket en cola de impresión'
-                                    : ' · NO se pudo marcar el ticket para impresión remota'));
+                                hechos.push(etiquetaCobroIA(p) + (p.mesa ? ' cobrada ' : ' cobrado ') + pagoTextoIA(op.metodo));
                             }
                         }
-                        if (yaCobrados && !pendientes.length && !fallidos.length) hechos.push('No había nada nuevo por cobrar.');
                     } else if (op.tipo === 'cancelar' || op.tipo === 'preparacion' || op.tipo === 'en_camino' || op.tipo === 'entregado') {
                         const estado = op.tipo === 'preparacion' ? 'preparacion' : op.tipo === 'en_camino' ? 'en_camino' : op.tipo === 'cancelar' ? 'cancelado' : 'entregado';
+                        const texto = estado === 'cancelado' ? 'Pedido cancelado' : estado === 'entregado' ? 'Pedido entregado' : estado === 'en_camino' ? 'Pedido en camino' : 'Pedido en preparación';
                         for (const p of objetivos) {
                             const ok = await transicionIA(p.id, estado);
                             if (!ok) fallidos.push(etiquetaPedido(p) + ': estado no válido para ' + estado);
-                            else hechos.push(etiquetaPedido(p) + ' ' + (estado === 'cancelado' ? 'cancelado' : estado.replace('_', ' ')));
+                            else hechos.push(texto);
                         }
                     } else if (op.tipo === 'ticket' || op.tipo === 'comanda') {
                         for (const p of objetivos) {
                             const r = await operacionTicketIA(p, op.tipo);
-                            if (r.ok) hechos.push((op.tipo === 'ticket' ? 'Ticket de ' : 'Comanda de ') + etiquetaPedido(p) + ' en cola de impresión.');
+                            if (r.ok) hechos.push((op.tipo === 'ticket' ? 'Ticket' : 'Comanda') + ' en cola de impresión.');
                             else fallidos.push(etiquetaPedido(p) + ': no se pudo solicitar la impresión');
                         }
                     }
@@ -2617,8 +2632,10 @@
                     fallidos.push(e.code === 'already-paid' ? 'ya estaba cobrado' : (e.message || 'falló'));
                 }
             }
-            const mensaje = [hechos.join(' · '), fallidos.length ? 'No se pudo: ' + fallidos.join(' · ') : ''].filter(Boolean).join(' ');
-            return { ok: !fallidos.length, mensaje: mensaje || 'Operación completada.' };
+            const mensaje = fallidos.length
+                ? 'No se pudo: ' + fallidos.join(' · ')
+                : (hechos.join(' · ') || 'Operación completada.');
+            return { ok: !fallidos.length, mensaje: (fallidos.length ? '❌ ' : '✅ ') + mensaje + (mensaje.endsWith('.') ? '' : '.') };
         }
 
         async function cambiarPago(id, pago) {
@@ -3986,7 +4003,7 @@
             if (code === 'not-found') { mostrarError('El pedido ya no existe.'); return; }
             const msg = (e && e.message) || String(e);
             if (/permission-denied|Missing or insufficient permissions/i.test(msg)) {
-                mostrarError('El cobro fue RECHAZADO por las reglas de Firestore: el pase directo a "en camino" probablemente requiere la propuesta tpv-push-backend/firestore.rules.proposed.txt (aún NO publicada; ver README.md). No se escribió nada.');
+                mostrarError('El cobro fue RECHAZADO por las reglas de Firestore. No se escribió nada; revisá la sesión de administrador y el estado del pedido.');
                 return;
             }
             mostrarError('No se pudo registrar el cobro: ' + msg + '. No se escribió nada.');
@@ -4005,10 +4022,10 @@
             cobro.guardando = true;
             const btnCobro = $('cobro-confirmar');
             if (btnCobro) btnCobro.disabled = true;
-            // Invariante del proyecto: un pedido COBRADO pasa a en_camino sea cual sea su
-            // tipo y su etapa anterior. Una sola escritura atómica (pago + estado) en una
-            // transacción, con el documento leído EN la transacción: si ya fue cobrado,
-            // cancelado/archivado, o el usuario no es admin, NO se escribe nada.
+            // El pago se registra sin alterar la entrega de retiro/local ni la de un
+            // pedido entregado. En delivery se avanza solo al siguiente estado permitido.
+            // Una sola escritura atómica (pago + estado) con el documento leído EN la
+            // transacción: si ya fue cobrado, cancelado/archivado, o no es admin, no se escribe nada.
             let plan = null;
             try {
                 await runTransaction(db, async (tx) => {
@@ -4026,7 +4043,8 @@
                     try { await updateDoc(doc(db, 'pedidos', p.id), { ticketImpreso: true }); } catch (e2) { console.warn('[TPV Celular] no se pudo marcar ticketImpreso (no es fatal):', e2 && e2.message); }
                 }
                 cerrarCobro();
-                mostrarToast('✅ Cobrado ' + numeroCorto(p) + ' · ' + gs(plan.total) + (plan.vuelto ? ' · vuelto ' + gs(plan.vuelto) : '') + ' · en camino 🛵');
+                const enCamino = plan.update.estado === 'en_camino' ? ' · en camino 🛵' : '';
+                mostrarToast('✅ Cobrado ' + numeroCorto(p) + ' · ' + gs(plan.total) + (plan.vuelto ? ' · vuelto ' + gs(plan.vuelto) : '') + enCamino);
             } catch (e) {
                 avisoCobroRechazado(e);
             } finally {

@@ -371,26 +371,47 @@ const paymentMod = () => import('./push-helpers.js');
 
 const CUR = Object.freeze({ total: 50000, estado: 'entregado', pagado: false, tipo: 'retiro', origen: 'local' });
 
-test('buildPaymentPlan: every paid type yields en_camino with exactly the five payment keys', async () => {
+test('buildPaymentPlan: delivery advances only inside its flow; other types keep their state', async () => {
     const { buildPaymentPlan } = await paymentMod();
-    for (const tipo of ['delivery', 'retiro', 'local', undefined]) {
-        const cur = { ...CUR, tipo };
-        const r = buildPaymentPlan({ cur, metodo: 'efectivo', recibido: 50000, isAdmin: true });
-        assert.equal(r.ok, true, tipo);
-        assert.equal(r.update.estado, 'en_camino');
+    const casos = [
+        ['delivery', 'nuevo', 'preparacion'],
+        ['delivery', 'preparacion', 'en_camino'],
+        ['delivery', 'en_camino', 'en_camino'],
+        ['delivery', 'entregado', 'entregado'],
+        ['retiro', 'nuevo', 'nuevo'],
+        ['retiro', 'preparacion', 'preparacion'],
+        ['retiro', 'entregado', 'entregado'],
+        ['local', 'nuevo', 'nuevo'],
+        ['local', 'preparacion', 'preparacion'],
+        [undefined, 'entregado', 'entregado'],
+    ];
+    for (const [tipo, estado, esperado] of casos) {
+        const r = buildPaymentPlan({ cur: { ...CUR, tipo, estado }, metodo: 'efectivo', recibido: 50000, isAdmin: true });
+        assert.equal(r.ok, true, `${tipo}/${estado}`);
+        assert.equal(r.update.estado, esperado, `${tipo}/${estado}`);
         assert.equal(r.update.pagado, true);
         assert.equal(r.update.pago, 'efectivo');
         assert.deepEqual(Object.keys(r.update).sort(), ['estado', 'pagado', 'pago', 'recibido', 'vuelto']);
     }
 });
 
-test('buildPaymentPlan: stage of the latest doc does not change the target state', async () => {
+test('buildPaymentPlan: every resulting state is allowed by the current Firestore rules', async () => {
     const { buildPaymentPlan } = await paymentMod();
-    for (const estado of ['nuevo', 'preparacion', 'en_camino', 'entregado']) {
-        const r = buildPaymentPlan({ cur: { ...CUR, estado }, metodo: 'transferencia', isAdmin: true });
-        assert.equal(r.update.estado, 'en_camino', estado);
-        assert.equal(r.update.recibido, null);
-        assert.equal(r.update.vuelto, null);
+    const permitido = (de, a) =>
+        de === a
+        || (de === 'nuevo' && ['preparacion', 'entregado', 'cancelado'].includes(a))
+        || (de === 'preparacion' && ['en_camino', 'entregado', 'cancelado'].includes(a))
+        || (de === 'en_camino' && ['entregado', 'cancelado'].includes(a))
+        || (de === 'entregado' && ['cancelado', 'archivado'].includes(a))
+        || (de === 'cancelado' && a === 'archivado');
+    for (const tipo of ['delivery', 'retiro', 'local', undefined]) {
+        for (const estado of ['nuevo', 'preparacion', 'en_camino', 'entregado']) {
+            const r = buildPaymentPlan({ cur: { ...CUR, tipo, estado }, metodo: 'transferencia', isAdmin: true });
+            assert.equal(r.ok, true, `${tipo}/${estado}`);
+            assert.equal(permitido(estado, r.update.estado), true, `${tipo}/${estado} -> ${r.update.estado}`);
+            assert.equal(r.update.recibido, null);
+            assert.equal(r.update.vuelto, null);
+        }
     }
 });
 
