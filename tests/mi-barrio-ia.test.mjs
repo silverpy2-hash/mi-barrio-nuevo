@@ -645,6 +645,8 @@ test('endpoint returns a validated order, cost and no customer phone in the prom
         assert.equal(prompt.includes('595981123456'), false, 'the saved phone never reaches OpenAI');
         assert.equal(prompt.includes('60000'), false, 'prices are never sent to OpenAI');
         assert.ok(openAiBody.response_format.json_schema.strict);
+        const schema = openAiBody.response_format.json_schema.schema;
+        assert.deepEqual([...schema.required].sort(), Object.keys(schema.properties).sort(), 'OpenAI strict mode requires all properties, including nullable operaciones');
     } finally {
         globalThis.fetch = realFetch;
         restoreEnv(snapshot);

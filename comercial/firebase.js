@@ -49,14 +49,22 @@ export function commercialStore(api, context) {
             return { ...M.freeze({ ...data, id, creado: Date.now() }, c.exists() ? c.data() : M.defaults(), menu.exists() ? menu.data() : context.menu()), fechaPendiente: true };
         },
         writeNew: (tx, id, snap) => tx.set(ledgerRef(id), snap),
-        async append(id, pizzas, extras, amount) {
+        async append(id, pizzas, extras, amount, solicitudRef = null) {
             admin();
             return runTransaction(db, async tx => {
-                const [p, old, c, menu] = await Promise.all([tx.get(doc(db, 'pedidos', id)), tx.get(ledgerRef(id)), tx.get(configRef()), tx.get(doc(db, 'config', 'menu'))]);
+                const [p, old, c, menu, solicitud] = await Promise.all([tx.get(doc(db, 'pedidos', id)), tx.get(ledgerRef(id)), tx.get(configRef()), tx.get(doc(db, 'config', 'menu')), solicitudRef ? tx.get(solicitudRef) : null]);
+                // Reading and acknowledging the request with the order prevents a second
+                // terminal (or retry after a lost acknowledgement) from adding it twice.
+                if (solicitudRef) {
+                    if (!solicitud.exists() || solicitud.data().estado !== 'pendiente') return null;
+                    const s = solicitud.data();
+                    if (!p.exists() || s.operacion !== 'agregar' || s.pedidoId !== id || p.data().tipo !== 'local' || Number(s.mesa) !== Number(p.data().mesa)) throw Error('La solicitud no corresponde a este pedido de mesa.');
+                }
                 if (!p.exists() || p.data().pagado || !['nuevo', 'preparacion', 'en_camino'].includes(p.data().estado) || p.data().cierreId) throw Error('El pedido ya no está abierto.');
                 const data = { ...p.data(), id, pizzas: [...(p.data().pizzas || []), ...pizzas], extras: [...(p.data().extras || []), ...extras], total: M.money(p.data().total) + amount };
                 const snap = M.freeze(data, c.exists() ? c.data() : M.defaults(), menu.exists() ? menu.data() : context.menu(), Date.now(), old.exists() ? old.data() : null);
                 byteGuard(snap); tx.update(p.ref, { pizzas: data.pizzas, extras: data.extras, total: data.total }); tx.set(ledgerRef(id), snap);
+                if (solicitudRef) tx.update(solicitudRef, { estado: 'confirmada', pedidoId: id, total: data.total, revisado: serverTimestamp() });
                 return data.total;
             });
         },

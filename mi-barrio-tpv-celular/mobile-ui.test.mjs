@@ -1130,7 +1130,8 @@ test('mobile-ui.js is presentation only: no Firebase, network or business writes
 
 test('service worker bumps its own version and caches the new mobile assets', () => {
     const sw = read('sw.js');
-    assert.match(sw, /const VERSION = 'mi-barrio-tpv-celular-v9';/);
+    const version = sw.match(/const VERSION = 'mi-barrio-tpv-celular-v(\d+)';/);
+    assert.ok(version && Number(version[1]) >= 9, 'cache version must include the mobile assets or a later release');
     assert.ok(sw.includes("'./mobile.css'"));
     assert.ok(sw.includes("'./mobile-ui.js'"));
     assert.ok(sw.includes("'./ia-config.js'"));

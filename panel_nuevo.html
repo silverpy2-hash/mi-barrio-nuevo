@@ -2152,7 +2152,7 @@
             if (!autoImprimir) { colaComanda.clear(); colaTickets.clear(); }
             pintarAutoprint();
             mostrarToast(autoImprimir ? '🖨️ La comanda se imprime sola en este equipo' : '🖨️ Impresión automática apagada en este equipo');
-            if (autoImprimir) { encolarComandasPendientes(); procesarColaComandas(); }
+            if (autoImprimir) { encolarComandasPendientes(); procesarColaComandas(); encolarTicketsPendientes(); procesarColaTickets(); }
         });
         function encolarComandasPendientes() {
             if (esDelivery || esCamarero) return;
@@ -2163,6 +2163,16 @@
                 if (pendiente && !p.comandaImpresa && !['cancelado', 'archivado'].includes(p.estado) && !colaComanda.has(p.id)) {
                     colaComanda.set(p.id, Date.now());
                 }
+            });
+        }
+        function encolarTicketsPendientes() {
+            if (esDelivery || esCamarero) return;
+            pedidos.forEach(p => {
+                // Explicit false is a durable print request, including reprints and
+                // payments received while the main PC was closed. Legacy paid orders
+                // without a flag are not replayed on startup.
+                const pendiente = p.ticketImpreso === false || (ticketsVistos !== null && p.pagado === true && p.cobradoEn && !ticketsVistos.has(p.id));
+                if (pendiente && !p.ticketImpreso && p.estado !== 'archivado' && !colaTickets.has(p.id)) colaTickets.set(p.id, Date.now());
             });
         }
         async function procesarColaComandas() {
@@ -2237,15 +2247,8 @@
                 pedidos = snap.docs.map(d => ({ id: d.id, ...d.data({ serverTimestamps: 'estimate' }) })).filter(p => p.estado !== 'archivado').sort((a, b) => creadoMs(b) - creadoMs(a));
 
                 encolarComandasPendientes();
+                encolarTicketsPendientes();
                 const pagadosAhora = new Set(pedidos.filter(x => x.pagado).map(x => x.id));
-                if (ticketsVistos !== null && !esDelivery && !esCamarero && autoImprimir) {
-                    pedidos.forEach(x => {
-                        if (x.pagado === true && !x.ticketImpreso && x.cobradoEn && !ticketsVistos.has(x.id)) {
-                            colaTickets.set(x.id, Date.now());
-                            console.info('[TPV] cobro detectado, a la cola de tickets:', x.id, numeroCorto(x));
-                        }
-                    });
-                }
                 ticketsVistos = pagadosAhora;
                 if (vistos !== null) {
                     const llegaron = pedidos.filter(p => !vistos.has(p.id) && !propios.has(p.id));
@@ -3828,13 +3831,14 @@
             const suma = pizzasN.reduce((a, z) => a + z.precio, 0) + MENU.extras.reduce((a, x) => a + (n.extras[x[0]] || 0) * x[2], 0);
             const extras = (p.extras || []).map(x => ({ ...x }));
             extrasN.forEach(x => { const f = extras.find(y => y.item === x.item); if (f) f.cantidad = Number(f.cantidad) + x.cantidad; else extras.push({ ...x }); });
-            imprimirComanda({ ...p, pizzas: pizzasN, extras: extrasN }, 'AGREGADO');
             n.guardando = true; $('nuevo-guardar').disabled = true;
             try {
-                await comercialDB.append(p.id, pizzasN, extrasN, suma);
+                const totalActual = await comercialDB.append(p.id, pizzasN, extrasN, suma);
+                try { imprimirComanda({ ...p, pizzas: pizzasN, extras: extrasN }, 'AGREGADO'); }
+                catch (e) { console.warn('Agregado guardado; no se pudo imprimir la comanda:', e.message); }
                 nuevoLimpiar(); renderNuevo();
                 $('modal-nuevo').classList.add('hidden');
-                mostrarToast('➕ Agregado a ' + numeroCorto(p) + ' · total ' + gs(Number(p.total || 0) + suma));
+                mostrarToast('➕ Agregado a ' + numeroCorto(p) + ' · total ' + gs(totalActual));
             } catch (e) {
                 nuevoMsg('nuevo-error', 'No se pudo agregar: ' + e.message);
             } finally {
@@ -3981,10 +3985,10 @@
             const sol = ds.data() || {};
             const refSol = ds.ref;
             const rechazar = async (motivo) => {
-                await updateDoc(refSol, {
-                    estado: 'rechazada',
-                    motivo: String(motivo).slice(0, 180),
-                    revisado: serverTimestamp()
+                await runTransaction(db, async tx => {
+                    const actual = await tx.get(refSol);
+                    if (!actual.exists() || actual.data().estado !== 'pendiente') return;
+                    tx.update(refSol, { estado: 'rechazada', motivo: String(motivo).slice(0, 180), revisado: serverTimestamp() });
                 });
                 console.warn('[TPV] solicitud de mesa rechazada:', ds.id, motivo);
             };
@@ -4026,7 +4030,9 @@
                     };
                     const ref = doc(collection(db, 'pedidos'));
                     propios.add(ref.id);
-                    await runTransaction(db, async (tx) => {
+                    const aplicada = await runTransaction(db, async (tx) => {
+                        const actual = await tx.get(refSol);
+                        if (!actual.exists() || actual.data().estado !== 'pendiente') return false;
                         const c = await tx.get(refContador());
                         const economic = await comercialDB.prepareNew(tx, ref.id, datos);
                         datos.numero = ((c.exists() && c.data().ultimo) || 0) + 1;
@@ -4034,10 +4040,10 @@
                         tx.set(refContador(), { ultimo: datos.numero }, { merge: true });
                         tx.set(ref, datos);
                         comercialDB.writeNew(tx, ref.id, economic);
+                        tx.update(refSol, { estado: 'confirmada', pedidoId: ref.id, total: items.total, revisado: serverTimestamp() });
+                        return true;
                     });
-                    await updateDoc(refSol, {
-                        estado: 'confirmada', pedidoId: ref.id, total: items.total, revisado: serverTimestamp()
-                    });
+                    if (!aplicada) { propios.delete(ref.id); return; }
                     console.info('[TPV] solicitud confirmada:', ds.id, '-> pedido', ref.id, 'mesa', mesa);
                 } else if (sol.operacion === 'agregar') {
                     if (!sol.pedidoId) { await rechazar('Falta el pedido al que agregar.'); return; }
@@ -4053,13 +4059,10 @@
                         const f = extras.find(y => y.item === x.item);
                         if (f) f.cantidad = Number(f.cantidad) + x.cantidad; else extras.push({ ...x });
                     });
-                    const totalN = Number(p.total || 0) + items.total;
-                    await comercialDB.append(sol.pedidoId, items.pizzas, items.extras, items.total);
+                    const totalN = await comercialDB.append(sol.pedidoId, items.pizzas, items.extras, items.total, refSol);
+                    if (totalN === null) return;
                     try { imprimirComanda({ ...p, pizzas: items.pizzas, extras: items.extras }, 'AGREGADO'); }
                     catch (e) { console.warn('[TPV] No se pudo imprimir la comanda del agregado:', e.message); }
-                    await updateDoc(refSol, {
-                        estado: 'confirmada', pedidoId: sol.pedidoId, total: totalN, revisado: serverTimestamp()
-                    });
                     console.info('[TPV] agregado confirmado:', ds.id, '-> pedido', sol.pedidoId);
                 } else {
                     await rechazar('Operación desconocida.');

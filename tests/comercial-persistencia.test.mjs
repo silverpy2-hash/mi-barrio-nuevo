@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import vm from 'node:vm';
 const M = createRequire(import.meta.url)('../comercial/motor.js');
 globalThis.window = { MBComercial: M };
 const source = readFileSync(new URL('../comercial/firebase.js', import.meta.url), 'utf8');
@@ -157,6 +158,63 @@ test('append uses server state and refuses already paid/closed orders', async ()
     assert.equal(docs.get('pedidos/p1').total, 90000); assert.equal(docs.get('pedidos/p1').pizzas.length, 3);
     docs.get('pedidos/p1').pagado = true; await assert.rejects(adapter.append('p1', [line], [], 30000), /no está abierto/);
 });
+test('one waiter append is applied once even when two terminals process it concurrently', async () => {
+    const request = { estado: 'pendiente', operacion: 'agregar', pedidoId: 'p1', mesa: 2 };
+    const { adapter, api, docs } = store({ 'pedidos/p1': order('p1', { pagado: false, estado: 'preparacion', tipo: 'local', mesa: 2 }), 'solicitudes_mesa/s1': request });
+    const ref = api.doc(api.db, 'solicitudes_mesa', 's1');
+    const add = () => adapter.append('p1', order().pizzas, [], 30000, ref);
+    const results = await Promise.all([add(), add()]);
+    assert.deepEqual(results.sort(), [60000, null].sort());
+    assert.equal(docs.get('pedidos/p1').total, 60000);
+    assert.equal(docs.get('pedidos/p1').pizzas.length, 2);
+    assert.equal(docs.get(ref.path).total, 60000);
+    assert.equal(docs.get(ref.path).estado, 'confirmada');
+    assert.equal(await add(), null);
+});
+test('a waiter append cannot target a different table or a paid order', async () => {
+    for (const change of [{ mesa: 3, pagado: false }, { mesa: 2, pagado: true }]) {
+        const { adapter, api, docs } = store({ 'pedidos/p1': order('p1', { estado: 'preparacion', tipo: 'local', ...change }), 'solicitudes_mesa/s1': { estado: 'pendiente', operacion: 'agregar', pedidoId: 'p1', mesa: 2 } });
+        const before = JSON.stringify([...docs]);
+        await assert.rejects(adapter.append('p1', order().pizzas, [], 30000, api.doc(api.db, 'solicitudes_mesa', 's1')));
+        assert.equal(JSON.stringify([...docs]), before);
+    }
+});
+for (const path of ['panel_nuevo.html', 'mi-barrio-tpv-celular/index.html']) {
+    test(path + ': concurrent waiter creation commits the request and order exactly once', async () => {
+        const { adapter, api, docs } = store({ 'solicitudes_mesa/s1': { estado: 'pendiente', operacion: 'crear', mesa: 2 }, 'config/contador': { ultimo: 8 } });
+        const html = readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+        const start = html.indexOf('async function validarSolicitudMesa(ds)');
+        const end = html.indexOf('// ===== TPV 2:', start);
+        const context = vm.createContext({ ...api, comercialDB: adapter, mesas: [2], propios: new Set(), console,
+            refContador: () => api.doc(api.db, 'config', 'contador'), recordarCliente: async () => {},
+            itemsValidados: () => ({ pizzas: order().pizzas, extras: [], total: 30000 }), gs: n => String(n) });
+        vm.runInContext(html.slice(start, end), context);
+        const request = { ref: api.doc(api.db, 'solicitudes_mesa', 's1'), data: () => ({ estado: 'pendiente', operacion: 'crear', mesa: 2, pizzas: [], extras: [] }), id: 's1' };
+        await Promise.all([context.validarSolicitudMesa(request), context.validarSolicitudMesa(request)]);
+        assert.equal([...docs.keys()].filter(k => k.startsWith('pedidos/')).length, 1);
+        assert.equal(docs.get('config/contador').ultimo, 9);
+        const confirmed = docs.get('solicitudes_mesa/s1');
+        assert.equal(confirmed.estado, 'confirmada');
+        assert.ok(docs.has('pedidos/' + confirmed.pedidoId));
+        // A stale invalid snapshot must never turn a confirmed request into rejected.
+        await context.validarSolicitudMesa({ ...request, data: () => ({ mesa: 999 }) });
+        assert.equal(docs.get('solicitudes_mesa/s1').estado, 'confirmada');
+    });
+    test(path + ': a failed append never prints a kitchen order', async () => {
+        const html = readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+        const start = html.indexOf('async function guardarAgregado()');
+        const end = html.indexOf('// ===== Cola sencilla', start);
+        let prints = 0;
+        const nodes = new Map();
+        const context = vm.createContext({ nuevo: { agregarA: 'p1', sabores: [], pizzas: [], extras: { drink: 1 } }, pedidos: [order('p1', { pagado: false, estado: 'preparacion' })],
+            MENU: { extras: [['drink', 'Bebida', 5000]] }, esCamarero: false, nuevoMsg() {}, renderNuevoTotal() {},
+            $: id => { if (!nodes.has(id)) nodes.set(id, {}); return nodes.get(id); },
+            imprimirComanda: () => prints++, comercialDB: { append: async () => { throw Error('Rejected'); } } });
+        vm.runInContext(html.slice(start, end), context);
+        await context.guardarAgregado();
+        assert.equal(prints, 0);
+    });
+}
 test('private economics and immutable records have narrow rules in both proposals', () => {
     for (const path of ['reglas_firestore (2).txt', 'tpv-push-backend/firestore.rules.proposed.txt']) {
         const rules = readFileSync(new URL('../' + path, import.meta.url), 'utf8');

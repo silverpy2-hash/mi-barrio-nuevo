@@ -274,7 +274,12 @@ $('btn-salir-bloqueado').addEventListener('click', () => signOut(auth));
 
 // Se valida el rol ANTES de suscribirse a cualquier dato: sin rol camarero activo
 // no se lee nada (ni pedidos, ni menú, ni mesas, ni solicitudes).
+let revisionSesion = 0;
 onAuthStateChanged(auth, async (user) => {
+    const revision = ++revisionSesion;
+    panelAbierto = false;
+    cancelarListeners();
+    limpiarDatos();
     if (user) {
         usuarioUid = user.uid;
         sonidoActivo = leerSonido();
@@ -292,6 +297,8 @@ onAuthStateChanged(auth, async (user) => {
             motivo = 'No se pudo verificar el permiso de esta cuenta (' + (e.code || 'error') + ').';
         }
 
+        // A late role lookup from an old login cannot reopen a signed-out session.
+        if (revision !== revisionSesion) return;
         if (!permitido) {
             // Bloqueado: NO se suscribe a datos. NO se cierra la sesión automáticamente
             // (el mismo navegador puede tener otras páginas abiertas, p. ej. el TPV como administrador).

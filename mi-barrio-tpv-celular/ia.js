@@ -938,10 +938,9 @@ export function createMiBarrioIA(context = {}) {
         if (local?.operaciones) { await ejecutarOperaciones(local.operaciones); return; }
         if (local?.pregunta) {
             clearUnconfirmedReply();
-            state.draft = { accion: 'no_entendido', mensaje: local.pregunta };
-            state.raw = null;
+            state.draft = null; state.raw = null; state.contextDraft = null;
             setStatus(local.pregunta, 'warn');
-            renderPreview();
+            renderPreview(); renderReply();
             return;
         }
         const previousDraft = state.draft || state.contextDraft;

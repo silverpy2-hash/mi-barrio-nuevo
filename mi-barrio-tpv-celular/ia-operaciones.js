@@ -36,13 +36,14 @@ export function resolverIds(texto, pedidos = []) {
         .map(m => Number(m[1] || m[2])).filter(Boolean));
     if (numeros.length) {
         const ids = match(lista.filter(p => numeros.includes(numero(p))).map(p => p.id));
-        if (ids.length) return ids;
+        // An explicit missing/ambiguous number must not fall back to a table/name.
+        return numeros.every(n => lista.filter(p => numero(p) === n).length === 1) ? ids : [];
     }
 
     const mesas = unicos([...t.matchAll(/mesa\s*(\d+)/g)].map(m => Number(m[1])).filter(Boolean));
     if (mesas.length) {
         const ids = match(lista.filter(p => mesas.includes(mesa(p))).map(p => p.id));
-        if (ids.length) return ids;
+        return mesas.every(n => lista.some(p => mesa(p) === n)) ? ids : [];
     }
 
     if (/todas las mesas|todos las mesas|todos los pedidos locales/.test(t)) {
@@ -55,12 +56,12 @@ export function resolverIds(texto, pedidos = []) {
     const telefono = (t.match(/\d{6,}/) || [])[0];
     if (telefono) {
         const ids = match(lista.filter(p => String(p.cliente?.celular || '').replace(/\D/g, '').includes(telefono)).map(p => p.id));
-        if (ids.length) return ids;
+        return ids;
     }
 
     const porNombre = lista.filter(p => {
         const n = normalizar(nombre(p));
-        return n.length >= 3 && t.includes(n);
+        return n.length >= 3 && (' ' + t.replace(/[^a-z0-9 ]/g, ' ') + ' ').includes(' ' + n + ' ');
     });
     // Distinct names matching the same phrase are ambiguous: let Claude ask.
     if (new Set(porNombre.map(p => normalizar(nombre(p)))).size > 1) return [];
@@ -79,6 +80,12 @@ function detectarMetodo(t) {
 export function parseOperacionesLocal(mensaje, pedidos = []) {
     const t = normalizar(mensaje);
     if (!t) return null;
+    // Product/new-order instructions belong to the draft flow, not existing-order mutations.
+    if (/\b(?:pizza|pizzas|bebidas|nuevo pedido|crear pedido)\b/.test(t)) return null;
+    // Negated instructions are never permission to change an order, locally or via fallback.
+    if (/\b(?:no|nunca|sin)\b.*\b(?:cobrar|pagar|cancelar|entregado|preparacion|camino|imprimir)\b/.test(t) && !/\bsin cobrar\b/.test(t)) {
+        return { pregunta: 'No ejecuté cambios: la instrucción contiene una negación.' };
+    }
     const ids = resolverIds(t, pedidos);
     const deuda = /cuanto debe|deuda|debe la mesa|debe el cliente/.test(t);
     const pendientes = /pendientes|por cobrar|sin cobrar|falta cobrar/.test(t);
@@ -106,12 +113,17 @@ export function parseOperacionesLocal(mensaje, pedidos = []) {
     }
 
     const estados = [entregado, preparacion, enCamino, cancelar].filter(Boolean).length;
+    if (cobrar && entregado && [...t.matchAll(/(?:mesa|pedido|orden)\s*#?\d+/g)].length > 1) {
+        return { pregunta: 'Indicá una sola operación por instrucción.' };
+    }
     if (!ids.length) {
         return (cobrar || cancelar || preparacion || enCamino || entregado)
             ? { pregunta: '¿De qué pedido, mesa o cliente?' }
             : null;
     }
-    if ((cobrar ? 0 : estados) > 1) return null;
+    if (estados > (cobrar && entregado ? 1 : cobrar ? 0 : 1)) {
+        return { pregunta: 'Indicá una sola operación por instrucción.' };
+    }
 
     const metodo = detectarMetodo(t);
     if (cobrar && entregado) {

@@ -2536,6 +2536,7 @@
             const ref = doc(db, 'pedidos', id);
             const actual = await runTransaction(db, async (tx) => {
                 const d = await tx.get(ref);
+                if (!d.exists()) return null;
                 const p = { id: d.id, ...d.data() };
                 const desde = estadoDe(p);
                 if (!(TRANSICIONES[desde] || []).includes(estado)) return null;
@@ -2555,11 +2556,12 @@
                     if (!d.exists()) { const e = new Error('El pedido ya no existe.'); e.code = 'not-found'; throw e; }
                     plan = buildPaymentPlan({ cur: d.data(), metodo, isAdmin: true });
                     if (!plan.ok) { const e = new Error(plan.reason); e.code = plan.reason; throw e; }
-                    const update = { ...plan.update, cobradoEn: serverTimestamp() };
+                    const update = { ...plan.update, cobradoEn: serverTimestamp(), ticketImpreso: false };
                     if (marcarEntregado && TRANSICIONES.en_camino?.includes('entregado')) update.estado = 'entregado';
                     tx.update(ref, update);
                 });
             } catch (e) {
+                if (plan && !plan.ok && e.code === plan.reason) return plan;
                 if (e && e.code === 'permission-denied') {
                     const error = new Error('rechazado por las reglas de Firestore');
                     error.code = 'reglas-rechazaron';
@@ -2568,10 +2570,7 @@
                 throw e;
             }
             // Ticket remoto: la PC principal lo reclama y lo imprime; nunca desde acá.
-            let ticketPendiente = true;
-            try { await updateDoc(doc(db, 'pedidos', p.id), { ticketImpreso: false }); }
-            catch (e) { ticketPendiente = false; }
-            return { ok: true, total: plan.total, vuelto: plan.vuelto, ticketPendiente };
+            return { ok: true, total: plan.total, vuelto: plan.vuelto, ticketPendiente: true };
         }
         async function operacionTicketIA(p, tipo) {
             if (tipo === 'ticket') await updateDoc(doc(db, 'pedidos', p.id), { ticketImpreso: false });
@@ -2592,23 +2591,21 @@
                         const lista = pedidos.filter(p => ACTIVOS.includes(estadoDe(p)));
                         hechos.push(lista.length ? `${lista.length} pedido(s) activos: ` + lista.map(p => etiquetaPedido(p)).join(', ') : 'No hay pedidos activos.');
                     } else if (op.tipo === 'consultar_pendientes') {
-                        const lista = pedidos.filter(p => p.pagado !== true && !['cancelado', 'entregado'].includes(estadoDe(p)));
+                        const lista = pedidos.filter(p => p.pagado !== true && !['cancelado', 'archivado'].includes(estadoDe(p)));
                         hechos.push(lista.length ? `${lista.length} pedido(s) pendientes: ` + lista.map(p => etiquetaPedido(p) + ' ' + gs(Number(p.total || 0))).join(', ') : 'No hay pedidos pendientes de cobro.');
                     } else if (op.tipo === 'consultar_deuda') {
-                        for (const p of objetivos) if (p.pagado !== true) hechos.push(etiquetaPedido(p) + ' debe ' + gs(Number(p.total || 0)));
-                        if (!hechos.length) hechos.push('No hay deuda pendiente para esa consulta.');
+                        const deudas = objetivos.filter(p => p.pagado !== true && !['cancelado', 'archivado'].includes(estadoDe(p)));
+                        for (const p of deudas) hechos.push(etiquetaPedido(p) + ' debe ' + gs(Number(p.total || 0)));
+                        if (!deudas.length) hechos.push('No hay deuda pendiente para esa consulta.');
                     } else if (op.tipo === 'cobrar' || op.tipo === 'entregado_cobrado') {
-                        const pendientes = objetivos.filter(p => p.pagado !== true && !['cancelado', 'archivado'].includes(estadoDe(p)));
-                        const yaCobrados = objetivos.length - pendientes.length;
-                        if (yaCobrados) hechos.push(yaCobrados + ' ya cobrado(s), sin duplicar');
-                        for (const p of pendientes) {
+                        for (const p of objetivos) {
                             const r = await cobrarIA(p, op.metodo, op.tipo === 'entregado_cobrado');
                             if (!r.ok) {
-                                if (r.reason === 'already-paid' && op.tipo === 'entregado_cobrado' && await transicionIA(p.id, 'entregado')) {
-                                    hechos.push(etiquetaPedido(p) + ' entregado');
-                                } else {
-                                    fallidos.push(r.reason || 'no se pudo cobrar');
-                                }
+                                if (r.reason === 'already-paid') {
+                                    if (op.tipo === 'cobrar' || estadoDe(p) === 'entregado') hechos.push(etiquetaPedido(p) + ' ya cobrado, sin duplicar');
+                                    else if (await transicionIA(p.id, 'entregado')) hechos.push(etiquetaPedido(p) + ' entregado, ya estaba cobrado');
+                                    else fallidos.push('no se pudo marcar entregado');
+                                } else fallidos.push(r.reason === 'not-chargeable' ? 'pedido cancelado o archivado' : r.reason || 'no se pudo cobrar');
                             } else {
                                 hechos.push(etiquetaCobroIA(p) + (p.mesa ? ' cobrada ' : ' cobrado ') + pagoTextoIA(op.metodo));
                             }
@@ -2633,7 +2630,7 @@
                 }
             }
             const mensaje = fallidos.length
-                ? 'No se pudo: ' + fallidos.join(' · ')
+                ? (hechos.length ? hechos.join(' · ') + ' · ' : '') + 'No se pudo: ' + fallidos.join(' · ')
                 : (hechos.join(' · ') || 'Operación completada.');
             return { ok: !fallidos.length, mensaje: (fallidos.length ? '❌ ' : '✅ ') + mensaje + (mensaje.endsWith('.') ? '' : '.') };
         }
@@ -3997,7 +3994,7 @@
             const code = (e && (e.code || e.reason)) || '';
             if (code === 'efectivo-incompleto') { mostrarToast('Faltan ' + gs((e && e.falta) || 0) + ' para completar el cobro'); return; }
             if (code === 'already-paid') { mostrarError('Este pedido ya fue cobrado (lo confirmó otra pantalla). No se escribió nada.'); return; }
-            if (code === 'not-chargeable') { mostrarError('El pedido está cancelado o archivado: no se puede cobrar.'); return; }
+            if (code === 'not-chargeable') { mostrarError('El pedido está cancelado, archivado o cerrado: no se puede cobrar.'); return; }
             if (code === 'metodo-invalido' || code === 'total-invalido') { mostrarToast('Revisá el método de pago y el total del pedido.'); return; }
             if (code === 'not-admin') { mostrarError('Solo el administrador puede cobrar pedidos.'); return; }
             if (code === 'not-found') { mostrarError('El pedido ya no existe.'); return; }
@@ -4191,13 +4188,14 @@
             const suma = pizzasN.reduce((a, z) => a + z.precio, 0) + MENU.extras.reduce((a, x) => a + (n.extras[x[0]] || 0) * x[2], 0);
             const extras = (p.extras || []).map(x => ({ ...x }));
             extrasN.forEach(x => { const f = extras.find(y => y.item === x.item); if (f) f.cantidad = Number(f.cantidad) + x.cantidad; else extras.push({ ...x }); });
-            imprimirComanda({ ...p, pizzas: pizzasN, extras: extrasN }, 'AGREGADO');
             n.guardando = true; $('nuevo-guardar').disabled = true;
             try {
-                await comercialDB.append(p.id, pizzasN, extrasN, suma);
+                const totalActual = await comercialDB.append(p.id, pizzasN, extrasN, suma);
+                try { imprimirComanda({ ...p, pizzas: pizzasN, extras: extrasN }, 'AGREGADO'); }
+                catch (e) { console.warn('Agregado guardado; no se pudo imprimir la comanda:', e.message); }
                 nuevoLimpiar(); renderNuevo();
                 $('modal-nuevo').classList.add('hidden');
-                mostrarToast('➕ Agregado a ' + numeroCorto(p) + ' · total ' + gs(Number(p.total || 0) + suma));
+                mostrarToast('➕ Agregado a ' + numeroCorto(p) + ' · total ' + gs(totalActual));
             } catch (e) {
                 nuevoMsg('nuevo-error', 'No se pudo agregar: ' + e.message);
             } finally {
@@ -4344,10 +4342,10 @@
             const sol = ds.data() || {};
             const refSol = ds.ref;
             const rechazar = async (motivo) => {
-                await updateDoc(refSol, {
-                    estado: 'rechazada',
-                    motivo: String(motivo).slice(0, 180),
-                    revisado: serverTimestamp()
+                await runTransaction(db, async tx => {
+                    const actual = await tx.get(refSol);
+                    if (!actual.exists() || actual.data().estado !== 'pendiente') return;
+                    tx.update(refSol, { estado: 'rechazada', motivo: String(motivo).slice(0, 180), revisado: serverTimestamp() });
                 });
                 console.warn('[TPV] solicitud de mesa rechazada:', ds.id, motivo);
             };
@@ -4389,7 +4387,9 @@
                     };
                     const ref = doc(collection(db, 'pedidos'));
                     propios.add(ref.id);
-                    await runTransaction(db, async (tx) => {
+                    const aplicada = await runTransaction(db, async (tx) => {
+                        const actual = await tx.get(refSol);
+                        if (!actual.exists() || actual.data().estado !== 'pendiente') return false;
                         const c = await tx.get(refContador());
                         const economic = await comercialDB.prepareNew(tx, ref.id, datos);
                         datos.numero = ((c.exists() && c.data().ultimo) || 0) + 1;
@@ -4397,10 +4397,10 @@
                         tx.set(refContador(), { ultimo: datos.numero }, { merge: true });
                         tx.set(ref, datos);
                         comercialDB.writeNew(tx, ref.id, economic);
+                        tx.update(refSol, { estado: 'confirmada', pedidoId: ref.id, total: items.total, revisado: serverTimestamp() });
+                        return true;
                     });
-                    await updateDoc(refSol, {
-                        estado: 'confirmada', pedidoId: ref.id, total: items.total, revisado: serverTimestamp()
-                    });
+                    if (!aplicada) { propios.delete(ref.id); return; }
                     console.info('[TPV] solicitud confirmada:', ds.id, '-> pedido', ref.id, 'mesa', mesa);
                 } else if (sol.operacion === 'agregar') {
                     if (!sol.pedidoId) { await rechazar('Falta el pedido al que agregar.'); return; }
@@ -4416,13 +4416,10 @@
                         const f = extras.find(y => y.item === x.item);
                         if (f) f.cantidad = Number(f.cantidad) + x.cantidad; else extras.push({ ...x });
                     });
-                    const totalN = Number(p.total || 0) + items.total;
-                    await comercialDB.append(sol.pedidoId, items.pizzas, items.extras, items.total);
+                    const totalN = await comercialDB.append(sol.pedidoId, items.pizzas, items.extras, items.total, refSol);
+                    if (totalN === null) return;
                     try { imprimirComanda({ ...p, pizzas: items.pizzas, extras: items.extras }, 'AGREGADO'); }
                     catch (e) { console.warn('[TPV] No se pudo imprimir la comanda del agregado:', e.message); }
-                    await updateDoc(refSol, {
-                        estado: 'confirmada', pedidoId: sol.pedidoId, total: totalN, revisado: serverTimestamp()
-                    });
                     console.info('[TPV] agregado confirmado:', ds.id, '-> pedido', sol.pedidoId);
                 } else {
                     await rechazar('Operación desconocida.');

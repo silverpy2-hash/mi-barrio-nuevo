@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { buildPaymentPlan } from '../mi-barrio-tpv-celular/push-helpers.js';
 import {
     normalizar, resolverIds, parseOperacionesLocal, candidatosParaIA, validarOperacionesIA,
@@ -30,6 +31,19 @@ test('identificación por pedido, mesa, nombre y grupo', () => {
     assert.deepEqual(resolverIds('Luján en camino', pedidos), ['a1']);
     assert.deepEqual(resolverIds('Todos los delivery en camino', pedidos), ['a1']);
     assert.deepEqual(resolverIds('Luján y Paola', pedidos), []);
+});
+test('explicit missing or ambiguous order numbers never fall back to another customer', () => {
+    assert.deepEqual(resolverIds('Cobrar pedido 999 de Luján', pedidos), []);
+    assert.deepEqual(resolverIds('Cobrar pedido 25 y pedido 999', pedidos), []);
+    assert.deepEqual(resolverIds('Cobrar pedido 25', [...pedidos, { ...pedidos[0], id: 'duplicate' }]), []);
+    assert.deepEqual(resolverIds('Cobrar Mariana', [{ ...pedidos[0], cliente: { nombre: 'Ana' } }]), []);
+});
+test('negated, conflicting and new-product instructions cannot mutate existing orders locally', () => {
+    for (const text of ['No cobrar mesa 1', 'Nunca cancelar pedido 25', 'Cobrar y cancelar mesa 1', 'Cobrar mesa 1 y entregar mesa 2']) {
+        assert.ok(parseOperacionesLocal(text, pedidos)?.pregunta, text);
+    }
+    assert.equal(parseOperacionesLocal('Una pizza para mesa 1 ya cobrado', pedidos), null);
+    assert.equal(parseOperacionesLocal('Crear pedido para mesa 1 entregado', pedidos), null);
 });
 
 test('órdenes claras se ejecutan sin confirmación', () => {
@@ -98,6 +112,72 @@ test('cobro respeta la entrega y rechaza cobros duplicados o cancelados', () => 
     assert.equal(buildPaymentPlan({ cur: { ...fresco, tipo: 'local' }, metodo: 'efectivo', isAdmin: true }).update.estado, 'preparacion');
     assert.equal(buildPaymentPlan({ cur: { ...fresco, pagado: true }, metodo: 'efectivo', isAdmin: true }).reason, 'already-paid');
     assert.equal(buildPaymentPlan({ cur: { ...fresco, estado: 'cancelado' }, metodo: 'efectivo', isAdmin: true }).reason, 'not-chargeable');
+    assert.equal(buildPaymentPlan({ cur: { ...fresco, cierreId: 'c1' }, metodo: 'efectivo', isAdmin: true }).reason, 'not-chargeable');
+});
+
+function operations(initial) {
+    const docs = new Map(initial.map(p => [p.id, structuredClone(p)])), writes = [];
+    const html = read('mi-barrio-tpv-celular/index.html');
+    const start = html.indexOf('function etiquetaPedido(p)');
+    const end = html.indexOf('async function cambiarPago', start);
+    const context = vm.createContext({ pedidos: initial, buildPaymentPlan, db: {},
+        auth: { currentUser: { uid: 'admin' } }, isAdminUid: () => true, esDelivery: false, esCamarero: false,
+        PAGOS: { transferencia: { label: 'Transferencia' } }, ACTIVOS: ['nuevo', 'preparacion', 'en_camino'],
+        TRANSICIONES: { nuevo: ['preparacion', 'entregado', 'cancelado'], preparacion: ['en_camino', 'entregado', 'cancelado'], en_camino: ['entregado', 'cancelado'] },
+        estadoDe: p => p.estado || 'nuevo', numeroCorto: p => '#' + p.numero, gs: n => n + ' Gs',
+        doc: (_, collection, id) => ({ id }), serverTimestamp: () => 123,
+        runTransaction: async (_, cb) => cb({ get: async ref => ({ id: ref.id, exists: () => docs.has(ref.id), data: () => structuredClone(docs.get(ref.id)) }),
+            update: (ref, update) => { writes.push(update); docs.set(ref.id, { ...docs.get(ref.id), ...update }); } }),
+        updateDoc: async () => { throw Error('Payment and print queue must be one transaction'); } });
+    vm.runInContext(html.slice(start, end), context);
+    return { docs, writes, run: (tipo, ids) => context.ejecutarOperacionesIA([{ tipo, ids, metodo: 'efectivo' }]) };
+}
+test('IA rejects a cancelled payment instead of claiming that it was already paid', async () => {
+    const o = operations([{ ...pedidos[0], estado: 'cancelado' }]);
+    const result = await o.run('cobrar', ['a1']);
+    assert.equal(result.ok, false); assert.match(result.mensaje, /cancelado/); assert.equal(o.writes.length, 0);
+});
+test('IA delivered-and-paid finishes an already-paid order without charging or printing twice', async () => {
+    const o = operations([{ ...pedidos[0], estado: 'en_camino', pagado: true }]);
+    const result = await o.run('entregado_cobrado', ['a1']);
+    assert.equal(result.ok, true); assert.equal(o.docs.get('a1').estado, 'entregado');
+    assert.equal(o.writes.length, 1); assert.equal('pagado' in o.writes[0], false);
+});
+test('IA commits payment and ticket queue together, and reports partial failures honestly', async () => {
+    const o = operations([{ ...pedidos[0] }, { ...pedidos[1], estado: 'cancelado' }]);
+    const result = await o.run('cobrar', ['a1', 'b2']);
+    assert.equal(result.ok, false); assert.match(result.mensaje, /cobrado.*No se pudo/);
+    assert.equal(o.writes.length, 1); assert.equal(o.writes[0].pagado, true); assert.equal(o.writes[0].ticketImpreso, false);
+});
+test('IA pending payments include delivered-unpaid orders and exclude cancelled debts', async () => {
+    const o = operations([{ ...pedidos[0], estado: 'entregado' }, { ...pedidos[1], estado: 'cancelado' }]);
+    assert.match((await o.run('consultar_pendientes', [])).mensaje, /#25/);
+    assert.doesNotMatch((await o.run('consultar_pendientes', [])).mensaje, /#26/);
+    assert.match((await o.run('consultar_deuda', ['b2'])).mensaje, /No hay deuda/);
+});
+test('main PC recovers explicit pending tickets at startup without replaying legacy receipts', () => {
+    const html = read('panel_nuevo.html');
+    const start = html.indexOf('function encolarTicketsPendientes()');
+    const end = html.indexOf('async function procesarColaComandas()', start);
+    const colaTickets = new Map();
+    const context = vm.createContext({ colaTickets, esDelivery: false, esCamarero: false, ticketsVistos: null,
+        pedidos: [
+            { id: 'pending', pagado: true, ticketImpreso: false },
+            { id: 'legacy', pagado: true },
+            { id: 'printed', pagado: true, ticketImpreso: true },
+            { id: 'closed', pagado: true, ticketImpreso: false, estado: 'archivado' },
+        ] });
+    vm.runInContext(html.slice(start, end), context);
+    context.encolarTicketsPendientes(); context.encolarTicketsPendientes();
+    assert.deepEqual([...colaTickets.keys()], ['pending']);
+    // A reprint request is valid even though this payment was already seen.
+    colaTickets.clear(); context.ticketsVistos = new Set(['pending']);
+    context.encolarTicketsPendientes();
+    assert.deepEqual([...colaTickets.keys()], ['pending']);
+    colaTickets.clear(); context.esCamarero = true;
+    context.encolarTicketsPendientes(); assert.equal(colaTickets.size, 0);
+    const auto = html.slice(html.indexOf("$('btn-autoprint').addEventListener"), start);
+    assert.match(auto, /encolarTicketsPendientes\(\); procesarColaTickets\(\)/);
 });
 
 test('adaptador usa transacciones, transiciones e impresión remota', () => {

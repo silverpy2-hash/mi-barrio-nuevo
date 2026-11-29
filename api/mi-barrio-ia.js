@@ -518,6 +518,7 @@ function allowRequest(uid) {
 
 async function callOpenAI({ model, message, draft, catalog, mesas, pedidos = [], images = [] }) {
     const maxTokens = Math.max(200, Math.min(1200, Number(process.env.OPENAI_MAX_OUTPUT_TOKENS) || DEFAULT_MAX_OUTPUT_TOKENS));
+    const schema = buildSchema(catalog);
     const body = {
         model,
         messages: [
@@ -539,7 +540,9 @@ async function callOpenAI({ model, message, draft, catalog, mesas, pedidos = [],
             json_schema: {
                 name: 'pedido_mi_barrio',
                 strict: true,
-                schema: buildSchema(catalog),
+                // Strict OpenAI schemas require every property; optional operations
+                // are represented by the existing nullable union, never omitted.
+                schema: { ...schema, required: Object.keys(schema.properties) },
             },
         },
     };

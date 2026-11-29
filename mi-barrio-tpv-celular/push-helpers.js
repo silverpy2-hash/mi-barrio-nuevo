@@ -91,7 +91,7 @@ export function buildPaymentPlan({ cur, metodo, recibido, isAdmin } = {}) {
     const latest = cur && typeof cur === 'object' ? cur : {};
     if (latest.pagado === true) return { ok: false, reason: 'already-paid' };
     const estado = String(latest.estado || 'nuevo');
-    if (estado === 'cancelado' || estado === 'archivado') {
+    if (estado === 'cancelado' || estado === 'archivado' || latest.cierreId) {
         return { ok: false, reason: 'not-chargeable' };
     }
     const t = Number(latest.total);
