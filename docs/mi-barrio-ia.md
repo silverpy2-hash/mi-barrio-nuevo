@@ -26,7 +26,7 @@ cocina ni impresión.
    snapshot comercial y comanda siguen exactamente el flujo actual. Aparece
    **Pedido confirmado** y la respuesta se conserva hasta tocar **Limpiar**.
 
-## Gestión de pedidos (1.0.4)
+## Gestión de pedidos (1.0.5)
 
 Desde el mismo campo se pueden ejecutar órdenes sobre pedidos existentes, sin
 confirmación adicional cuando la instrucción es clara: cobrar, preparación, en
@@ -39,6 +39,15 @@ transferencia», «Luján cobrar», «Mesa 2 entregar», «Luján en camino»,
 escrito con errores («traferencia», «trasferencia», «efetivo») se resuelve
 localmente: por defecto efectivo; si se indica transferencia o POS, se usa el
 indicado. Solo se pregunta si no se puede identificar el pedido con seguridad.
+
+**Nuevas formas de hablar (resueltas al instante, sin IA):**
+- Verbos de mostrador: «cobrales a Luján», «pagalo a Paola», «entregalo a mesa 2»,
+  «pasalo a cocina el 26», «mandalo a la calle», «cancelalo».
+- Números dictados: «cincuenta y cuatro», «veinticinco transferencia», «pedido veintisiete».
+- Número suelto con verbo: «cobrar el 25», «comanda 54», «entregá el 26», «ticket 27».
+- Grupos: «cobralos a todos» (cobra todos los locales), «todas las mesas en camino».
+- Dos acciones en una frase: «cobra el 25 y manda el 26 a cocina» (cada una resuelve su pedido).
+  Si las dos son sobre el mismo pedido («cobrar 25 y entregar 25») se fusionan en `entregado_cobrado`.
 
 Las órdenes simples se resuelven en el navegador (`ia-operaciones.js`) sin
 consultar ni consumir tokens. Las ambiguas se envían a Claude con una lista

@@ -39,9 +39,14 @@ test('explicit missing or ambiguous order numbers never fall back to another cus
     assert.deepEqual(resolverIds('Cobrar Mariana', [{ ...pedidos[0], cliente: { nombre: 'Ana' } }]), []);
 });
 test('negated, conflicting and new-product instructions cannot mutate existing orders locally', () => {
-    for (const text of ['No cobrar mesa 1', 'Nunca cancelar pedido 25', 'Cobrar y cancelar mesa 1', 'Cobrar mesa 1 y entregar mesa 2']) {
+    for (const text of ['No cobrar mesa 1', 'Nunca cancelar pedido 25', 'Cobrar y cancelar mesa 1']) {
         assert.ok(parseOperacionesLocal(text, pedidos)?.pregunta, text);
     }
+    // Dos operaciones distintas en una frase ahora sí funcionan
+    const multi = parseOperacionesLocal('Cobrar mesa 1 y entregar mesa 2', pedidos);
+    assert.ok(Array.isArray(multi?.operaciones) && multi.operaciones.length === 2, multi);
+    assert.deepEqual(multi.operaciones[0], { tipo: 'cobrar', ids: ['b2'], metodo: 'efectivo' });
+    assert.deepEqual(multi.operaciones[1], { tipo: 'entregado', ids: ['c3'] });
     assert.equal(parseOperacionesLocal('Una pizza para mesa 1 ya cobrado', pedidos), null);
     assert.equal(parseOperacionesLocal('Crear pedido para mesa 1 entregado', pedidos), null);
 });
@@ -107,6 +112,67 @@ test('el número solo del pedido cobra directo en efectivo o transferencia', () 
         { pregunta: 'No encontré un pedido activo con el número 54.' });
     assert.deepEqual(resolverIds('cobrar pedid nr 27', pedidos), ['c3']);
     assert.equal(parseOperacionesLocal('2 pizzas', pedidos), null);
+});
+
+// Verbs that sound like mostrador dictation: "cobrales", "cobralo", "pagales", "pagalo",
+// "entregues", "entregalo", "cancelalo", "pasalo", "mandalo".
+test('verbos coloquiales y con objeto se normalizan', () => {
+    assert.deepEqual(parseOperacionesLocal('cobrales a lujan', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['a1'], metodo: 'efectivo' }] });
+    assert.deepEqual(parseOperacionesLocal('pagalo a paola', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['b2'], metodo: 'efectivo' }] });
+    assert.deepEqual(parseOperacionesLocal('entregalo a mesa 2', pedidos),
+        { operaciones: [{ tipo: 'entregado', ids: ['c3'] }] });
+    assert.deepEqual(parseOperacionesLocal('pasalo a cocina mesa 1', pedidos),
+        { operaciones: [{ tipo: 'preparacion', ids: ['b2'] }] });
+    assert.deepEqual(parseOperacionesLocal('mandalo a la calle el 27', pedidos),
+        { operaciones: [{ tipo: 'en_camino', ids: ['c3'] }] });
+    assert.deepEqual(parseOperacionesLocal('cancelalo', pedidos),
+        { pregunta: '¿De qué pedido, mesa o cliente?' });
+    assert.deepEqual(parseOperacionesLocal('cobralos a todos', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['b2', 'c3'], metodo: 'efectivo' }] });
+});
+
+// Números dictados en palabras: "cincuenta y cuatro" → 54
+test('números dictados en palabras', () => {
+    // Se apoya en el fixture: no hay pedido 54 → pregunta
+    assert.deepEqual(parseOperacionesLocal('cincuenta y cuatro', pedidos),
+        { pregunta: 'No encontré un pedido activo con el número 54.' });
+    assert.deepEqual(parseOperacionesLocal('cincuenta y cuatro transferencia', pedidos),
+        { pregunta: 'No encontré un pedido activo con el número 54.' });
+    // "veinticinco" → 25
+    assert.deepEqual(parseOperacionesLocal('veinticinco', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['a1'], metodo: 'efectivo' }] });
+    assert.deepEqual(parseOperacionesLocal('veinticinco transferencia', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['a1'], metodo: 'transferencia' }] });
+    assert.deepEqual(parseOperacionesLocal('pedido veintisiete en efectivo', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['c3'], metodo: 'efectivo' }] });
+});
+
+// Número suelto con verbo: "cobrar el 25", "comanda 54", "entregá el 26"
+test('número suelto con verbo resuelve el pedido', () => {
+    assert.deepEqual(parseOperacionesLocal('cobrar el 25', pedidos),
+        { operaciones: [{ tipo: 'cobrar', ids: ['a1'], metodo: 'efectivo' }] });
+    assert.deepEqual(parseOperacionesLocal('comanda 25', pedidos),
+        { operaciones: [{ tipo: 'comanda', ids: ['a1'] }] });
+    assert.deepEqual(parseOperacionesLocal('entregá el 26', pedidos),
+        { operaciones: [{ tipo: 'entregado', ids: ['b2'] }] });
+    assert.deepEqual(parseOperacionesLocal('ticket 27', pedidos),
+        { operaciones: [{ tipo: 'ticket', ids: ['c3'] }] });
+});
+
+// Dos acciones en una frase: "cobra el 25 y manda el 26 a cocina"
+test('dos acciones explícitas en una frase se ejecutan si cada una resuelve sola', () => {
+    const r = parseOperacionesLocal('cobra el 25 y manda el 26 a cocina', pedidos);
+    assert.ok(Array.isArray(r?.operaciones) && r.operaciones.length === 2, r);
+    assert.deepEqual(r.operaciones[0], { tipo: 'cobrar', ids: ['a1'], metodo: 'efectivo' });
+    assert.deepEqual(r.operaciones[1], { tipo: 'preparacion', ids: ['b2'] });
+    // "cobrar 25 y entregar 25" → no, eso es una sola orden (entregado_cobrado)
+    const r2 = parseOperacionesLocal('cobrar 25 y entregar 25', pedidos);
+    assert.ok(r2?.operaciones?.some(o => o.tipo === 'entregado_cobrado'), r2);
+    // Ambigüedad no resuelta → pregunta
+    assert.deepEqual(parseOperacionesLocal('cobrar el 99 y entregar el 25', pedidos)?.pregunta,
+        '¿De qué pedido, mesa o cliente?');
 });
 
 test('a Claude solo van candidatos compactos y sin PII', () => {
