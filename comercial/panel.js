@@ -13,6 +13,10 @@
     const table = (heads, rows) => `<div class="mb-scroll"><table><thead><tr>${heads.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.map(row => `<tr>${row.map(c => `<td>${c}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${heads.length}">Sin datos en este período.</td></tr>`}</tbody></table></div>`;
     const details = (title, body) => `<details class="mb-card"><summary>${esc(title)}</summary>${body}</details>`;
     const pairs = obj => Object.entries(obj).sort((a, b) => b[1] - a[1]);
+    function tamanosParaVista(tamanos) {
+        const orden = new Map(['grande', 'tren-grande', 'chico', 'mediano', 'personal'].map((k, i) => [k, i]));
+        return Object.entries(tamanos).sort(([a], [b]) => (orden.get(a) ?? orden.size) - (orden.get(b) ?? orden.size));
+    }
     const lists = ['pedidos', 'comercial_pedidos', 'gastos', 'cierres', 'comercial_stock'];
     const channels = [['', 'Todos los canales'], ['web', 'Web'], ['whatsapp', 'WhatsApp'], ['tpv', 'TPV'], ['qr', 'QR'], ['sin-identificar', 'Sin identificar']];
     const modes = [['', 'Todas las modalidades'], ['delivery', 'Delivery'], ['retiro', 'Retiro'], ['local', 'Local']];
@@ -143,7 +147,7 @@
                 details('Ranking por margen de producción verificable', table(['Producto', 'Margen acumulado', 'Margen por unidad comercial'], r.productos.filter(p => p.completo && p.cantidad > 0).sort((a, b) => (b.neto - b.costoConocido) - (a.neto - a.costoConocido)).map(p => [esc(p.nombre), gs(p.neto - p.costoConocido), gs((p.neto - p.costoConocido) / p.cantidad)])) + '<p>Excluye productos con costos incompletos. No descuenta gastos operativos generales ni reparto.</p>') +
                 details('Promociones y descuentos (no sumar filas superpuestas)', table(['Promoción registrada', 'Pedidos', 'Clientes identificados', 'Facturación del pedido', 'Descuento del pedido', 'Margen producción'], r.promociones.map(p => [esc(p.nombre), num(p.pedidos), num(p.clientes), gs(p.total), gs(p.descuento), (p.completo ? '' : 'Estimado: ') + gs(p.total - p.costoConocido)])) + '<p>Un pedido puede usar descuento + regalo + envío gratis: aparece en varias filas. Valor monetario de regalos y ahorro de envío no registrados no se inventan.</p>') +
                 details('Canales y modalidades', table(['Canal', 'Pedidos', 'Neto', 'Margen producción'], r.canales.map(x => [esc(x.nombre), x.pedidos, gs(x.total), (x.completo ? '' : 'Estimado: ') + gs(x.total - x.costoConocido)])) + table(['Modalidad', 'Pedidos', 'Neto', 'Margen producción'], r.modalidades.map(x => [esc(x.nombre), x.pedidos, gs(x.total), (x.completo ? '' : 'Estimado: ') + gs(x.total - x.costoConocido)]))) +
-                details('Sabores, tamaños y categorías', table(['Sabor (fracción de pizza comercial)', 'Cantidad'], pairs(r.sabores).map(([k, v]) => [esc(k), num(v)])) + table(['Tamaño comercial', 'Cantidad'], pairs(r.tamanos).map(([k, v]) => [esc(k), num(v)])) + table(['Categoría', 'Cantidad'], pairs(r.categorias).map(([k, v]) => [esc(k), num(v)]))) +
+                details('Sabores, tamaños y categorías', table(['Sabor (fracción de pizza comercial)', 'Cantidad'], pairs(r.sabores).map(([k, v]) => [esc(k), num(v)])) + table(['Tamaño comercial', 'Cantidad'], tamanosParaVista(r.tamanos).map(([k, v]) => [esc(k), num(v)])) + table(['Categoría', 'Cantidad'], pairs(r.categorias).map(([k, v]) => [esc(k), num(v)]))) +
                 details('Demanda y clientes', table(['Hora Paraguay', 'Pedidos', 'Ventas'], r.horas.map(x => [esc(x.nombre), x.pedidos, gs(x.total)])) + table(['Día calendario Paraguay', 'Pedidos', 'Ventas'], r.semana.map(x => [esc(x.nombre), x.pedidos, gs(x.total)])) +
                     `<p>Clientes: ${r.clientes.identificados} identificados · ${r.clientes.nuevosObservados} primera compra observada en el historial cargado · ${r.clientes.recurrentes} recurrentes · ${r.clientes.sinIdentificar} pedidos sin teléfono. No equivale a clientes nuevos absolutos si falta historial.</p>
                     <p>Proyección orientativa: ${num(r.ventas / span)} pedidos/jornada y ${gs(r.netas / span)} por jornada (${span} jornadas, no pronóstico garantizado).</p>`) +
@@ -186,7 +190,7 @@
                 details('Historial de movimientos de insumos', table(['Fecha Paraguay', 'Insumo', 'Tipo', 'Movimiento g/ml/u', 'Conteo físico', 'Importe pagado', 'Motivo'], [...cache.comercial_stock.values()].sort((a, b) => (M.ms(b.creado) || 0) - (M.ms(a.creado) || 0)).map(m => [esc(M.ms(m.creado) ? new Date(M.ms(m.creado)).toLocaleString('es-PY', { timeZone: M.TZ }) : 'Sin fecha'), esc(m.insumo), esc(m.tipo), num(m.cantidad), m.fisico == null ? '—' : num(m.fisico), gs(m.monto), esc(m.motivo)]))) +
                 details('Capacidad y facturación potencial por producto completo', (() => {
                     const menu = a.menu(), candidates = [];
-                    for (const [size, product] of Object.entries(menu.tamanos || {})) for (const [cat, flavors] of Object.entries(menu.sabores || {})) for (const flavor of flavors) {
+                    for (const [size, product] of tamanosParaVista(menu.tamanos || {})) for (const [cat, flavors] of Object.entries(menu.sabores || {})) for (const flavor of flavors) {
                         const price = product.precios?.[cat]; if (!Number.isFinite(price)) continue;
                         const s = M.freeze({ id: 'simulacion', creado: Date.now(), tipo: 'retiro', origen: 'panel', total: price,
                             pizzas: [{ tamano: size, nombre: product.nombre, categoria: cat, sabores: [flavor], precio: price }], extras: [] }, cfg, menu);

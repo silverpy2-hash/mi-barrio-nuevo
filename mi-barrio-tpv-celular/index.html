@@ -3165,6 +3165,11 @@
             if (nuevo.mesa && !mesas.includes(Number(nuevo.mesa))) nuevo.mesa = null;
             cont.innerHTML = mesas.map(n => `<button type="button" data-n-mesa="${n}" class="py-2 px-3 rounded-xl text-sm font-bold border ${Number(nuevo.mesa) === n ? clsOn : clsOff}">Mesa ${n}</button>`).join('');
         }
+        function tamanosParaVista(tamanos) {
+            const orden = new Map(['grande', 'tren-grande', 'chico', 'mediano', 'personal'].map((k, i) => [k, i]));
+            return Object.entries(tamanos).sort(([a], [b]) => (orden.get(a) ?? orden.size) - (orden.get(b) ?? orden.size));
+        }
+
         function renderNuevo() {
             if (esCamarero) {
                 // El camarero solo arma pedidos de mesa: sin delivery, retiro, pago ni descuento.
@@ -3187,7 +3192,7 @@
 
             // constructor de pizza
             const t = MENU.tamanos[nuevo.tamano];
-            const tams = Object.entries(MENU.tamanos).map(([k, v]) =>
+            const tams = tamanosParaVista(MENU.tamanos).map(([k, v]) =>
                 `<button type="button" data-n-tam="${k}" class="py-2 rounded-xl text-xs font-bold border ${nuevo.tamano === k ? clsOn : clsOff}">${esc(v.corto)}<div class="font-normal opacity-80">desde ${Number(v.precios.clasico).toLocaleString('es-PY')}</div></button>`).join('');
             const grupos = GRUPOS_SABOR.map(([cat, titulo, clase]) =>
                 `<div><div class="text-xs font-bold uppercase tracking-wider px-2 py-1 rounded mb-1.5 ${clase}">${titulo} · ${gs(t.precios[cat])}</div><div class="flex flex-wrap gap-1.5">` +
@@ -4702,7 +4707,7 @@ function plegableCfg(titulo, contenido, abierto) {
 }
 function vistaMenu() {
     if (!draft) { $('cfg-vista').innerHTML = '<p class="text-center text-neutral-500 py-10">Cargando menú...</p>'; return; }
-    const tam = Object.entries(draft.tamanos).map(([k, t]) => `
+    const tam = tamanosParaVista(draft.tamanos).map(([k, t]) => `
         <div class="${CARD}"><div class="font-bold">🍕 ${esc(t.corto)}</div>
             <div class="grid grid-cols-2 gap-2">
                 <label class="text-xs">Nombre completo${inp(`tamanos.${k}.nombre`, t.nombre)}</label>

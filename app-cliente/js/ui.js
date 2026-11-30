@@ -193,9 +193,14 @@ function filaPrecio(etiqueta, valor) {
 }
 
 // Renderizar tamaños
+function tamanosParaVista(tamanos) {
+  const orden = new Map(['grande', 'tren-grande', 'chico', 'mediano', 'personal'].map((k, i) => [k, i]));
+  return Object.entries(tamanos).sort(([a], [b]) => (orden.get(a) ?? orden.size) - (orden.get(b) ?? orden.size));
+}
+
 function renderTamanos() {
   const tamanos = getTamanos();
-  const claves = Object.keys(tamanos);
+  const claves = tamanosParaVista(tamanos).map(([k]) => k);
   if (!claves.length) return;
 
   // Seleccionar primero si no hay selección

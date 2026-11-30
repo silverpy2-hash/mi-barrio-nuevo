@@ -1050,10 +1050,15 @@ html[data-nuevo] #modal-pago button.bg-blue-600 { border-radius: 16px; }
             return p && p.borde ? Number(p.borde) : 0;
         }
 
+        function tamanosParaVista(tamanos) {
+            const orden = new Map(['grande', 'tren-grande', 'chico', 'mediano', 'personal'].map((k, i) => [k, i]));
+            return Object.entries(tamanos).sort(([a], [b]) => (orden.get(a) ?? orden.size) - (orden.get(b) ?? orden.size));
+        }
+
         function renderTamanosMenu(prevTam) {
             const cont = document.getElementById('grupo-tamaño');
             if (!cont) return;
-            const claves = Object.keys(matrizPrecios);
+            const claves = tamanosParaVista(matrizPrecios).map(([k]) => k);
             if (!claves.length) return;
             if (!claves.includes(prevTam)) prevTam = claves[0];
             cont.innerHTML = claves.map(k => {

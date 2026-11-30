@@ -569,6 +569,11 @@ function pintarMesasNuevo() {
     if (nuevo.mesa && !mesas.includes(Number(nuevo.mesa))) nuevo.mesa = null;
     cont.innerHTML = mesas.map(n => `<button type="button" data-n-mesa="${n}" class="mesa-btn${Number(nuevo.mesa) === n ? ' on' : ''}">Mesa ${n}</button>`).join('');
 }
+function tamanosParaVista(tamanos) {
+    const orden = new Map(['grande', 'tren-grande', 'chico', 'mediano', 'personal'].map((k, i) => [k, i]));
+    return Object.entries(tamanos).sort(([a], [b]) => (orden.get(a) ?? orden.size) - (orden.get(b) ?? orden.size));
+}
+
 function renderNuevo() {
     const enAgregar = !!nuevo.agregarA;
     $('modal-nuevo-titulo').textContent = enAgregar ? '➕ Agregar al pedido' : '➕ Nuevo pedido';
@@ -578,7 +583,7 @@ function renderNuevo() {
     pintarMesasNuevo();
 
     const t = MENU.tamanos[nuevo.tamano];
-    const tams = Object.entries(MENU.tamanos).map(([k, v]) =>
+    const tams = tamanosParaVista(MENU.tamanos).map(([k, v]) =>
         `<button type="button" data-n-tam="${esc(k)}" class="tam-btn${nuevo.tamano === k ? ' on' : ''}">${esc(v.corto)}<small>desde ${Number(v.precios.clasico).toLocaleString('es-PY')}</small></button>`).join('');
     const grupos = GRUPOS_SABOR.map(([cat, titulo, clase]) =>
         `<div><span class="grupo-sabor-titulo ${clase}">${titulo} · ${gs(t.precios[cat])}</span><div class="sabores-linea">` +
