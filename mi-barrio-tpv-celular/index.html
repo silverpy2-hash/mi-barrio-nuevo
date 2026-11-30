@@ -2990,8 +2990,15 @@
             delivery: { label: 'Delivery',    icono: '🛵' }
         };
         // Mismos tamaños, sabores y precios que la página de pedidos (si cambian allá, cambiarlos acá también)
+        const PERSONAL = { nombre: 'Pizza Personal (18 cm · 4 porciones)', corto: 'Personal', limite: 1, borde: 5000, precios: { clasico: 20000, especial: 25000, gourmet: 30000 } };
+        // Compatibilidad con config/menu anteriores, sin reemplazar precios guardados.
+        function tamanosConPersonal(tamanos) {
+            const personal = tamanos.personal || {};
+            return { ...tamanos, personal: { ...PERSONAL, ...personal, limite: 1, precios: { ...PERSONAL.precios, ...personal.precios } } };
+        }
         const MENU = {
             tamanos: {
+                personal: { ...PERSONAL, precios: { ...PERSONAL.precios } },
                 'grande':      { nombre: 'Pizza Grande + Mediana muzza gratis', corto: 'Grande',     limite: 2, borde: 15000, precios: { clasico: 60000, especial: 75000, gourmet: 90000 } },
                 'mediano':     { nombre: 'Pizza Mediana',                       corto: 'Mediana',    limite: 2, borde: 12000, precios: { clasico: 30000, especial: 40000, gourmet: 50000 } },
                 'chico':       { nombre: 'Pizza Tren Chico',                    corto: 'Tren Chico', limite: 2, borde: 20000, precios: { clasico: 55000, especial: 65000, gourmet: 75000 } },
@@ -4550,7 +4557,7 @@
             onSnapshot(doc(db, 'config', 'menu'), (snap) => {
                 if (!snap.exists()) return;
                 const d = snap.data();
-                if (d.tamanos) MENU.tamanos = d.tamanos;
+                if (d.tamanos) MENU.tamanos = tamanosConPersonal(d.tamanos);
                 if (d.sabores) MENU.sabores = d.sabores;
                 if (d.extras) MENU.extras = d.extras.map(x => [x.id, x.nombre, Number(x.precio) || 0]);
                 if (d.envios && d.envios.length) MENU.envios = d.envios;
@@ -4574,6 +4581,7 @@ const BTN = 'text-sm font-bold px-4 py-2.5 rounded-xl';
 const DEF = {
     negocio: 'MI BARRIO',
     tamanos: {
+        personal: { ...PERSONAL, precios: { ...PERSONAL.precios } },
         'grande':      { nombre: 'Pizza Grande + Mediana muzza gratis', corto: 'Grande',      limite: 2, borde: 15000, precios: { clasico: 60000, especial: 75000, gourmet: 90000 } },
         'mediano':     { nombre: 'Pizza Mediana',                       corto: 'Mediana',     limite: 2, borde: 12000, precios: { clasico: 30000, especial: 40000, gourmet: 50000 } },
         'chico':       { nombre: 'Pizza Tren Chico',                    corto: 'Tren Chico',  limite: 2, borde: 20000, precios: { clasico: 55000, especial: 65000, gourmet: 75000 } },
@@ -4594,7 +4602,7 @@ const DEF = {
     envios: [5000, 7000, 9000, 12000, 15000]
 };
 const CATS = [['gourmet', '⭐ Gourmet'], ['especial', '✨ Especiales'], ['clasico', '🍃 Clásicos']];
-const norm = (d) => clone({ negocio: d.negocio || DEF.negocio, tamanos: d.tamanos || DEF.tamanos, sabores: d.sabores || DEF.sabores, extras: d.extras || DEF.extras, envios: d.envios || DEF.envios });
+const norm = (d) => clone({ negocio: d.negocio || DEF.negocio, tamanos: tamanosConPersonal(d.tamanos || DEF.tamanos), sabores: d.sabores || DEF.sabores, extras: d.extras || DEF.extras, envios: d.envios || DEF.envios });
 
 let tab = 'menu', draft = null, clientes = [], edCli = null, bus = '', cierres = null, rango = 30;
 let cfgMas = false;
@@ -4699,7 +4707,7 @@ function vistaMenu() {
             <div class="grid grid-cols-2 gap-2">
                 <label class="text-xs">Nombre completo${inp(`tamanos.${k}.nombre`, t.nombre)}</label>
                 <label class="text-xs">Nombre corto${inp(`tamanos.${k}.corto`, t.corto)}</label>
-                <label class="text-xs">Máx. de sabores${inp(`tamanos.${k}.limite`, t.limite, 1)}</label>
+                <label class="text-xs">Máx. de sabores${k === 'personal' ? '<span class="block py-1.5">1 variedad · Sin promoción 2×1</span>' : inp(`tamanos.${k}.limite`, t.limite, 1)}</label>
                 <label class="text-xs">Borde relleno (Gs)${inp(`tamanos.${k}.borde`, t.borde, 1)}</label>
             </div>
             <div class="grid grid-cols-3 gap-2">${CATS.map(([c, n]) => `<label class="text-xs">${n}${inp(`tamanos.${k}.precios.${c}`, t.precios[c], 1)}</label>`).join('')}</div>
@@ -4725,6 +4733,7 @@ function vistaMenu() {
 }
 async function guardarMenu() {
     for (const [k, t] of Object.entries(draft.tamanos)) {
+        if (k === 'personal' && t.limite !== 1) { toast('Personal admite únicamente una variedad.'); return; }
         if (!t.nombre.trim() || !t.corto.trim()) { toast('Completá el nombre de cada tamaño.'); return; }
         if (!(t.limite >= 1)) { toast('El máximo de sabores de ' + t.corto + ' debe ser 1 o más.'); return; }
     }

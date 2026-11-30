@@ -36,8 +36,14 @@ export function procesarMenuConfig(menu) {
 
   // Tamaños
   const nuevosTamanos = {};
-  Object.keys(menu.tamanos).forEach(k => {
-    const t = menu.tamanos[k] || {};
+  const personal = menu.tamanos.personal || {};
+  const tamanosMenu = { ...menu.tamanos, personal: {
+    nombre: 'Pizza Personal (18 cm · 4 porciones)', corto: 'Personal', borde: 5000,
+    ...personal, limite: 1,
+    precios: { clasico: 20000, especial: 25000, gourmet: 30000, ...personal.precios }
+  } };
+  Object.keys(tamanosMenu).forEach(k => {
+    const t = tamanosMenu[k] || {};
     const p = t.precios || {};
     nuevosTamanos[k] = {
       clasico: Math.max(0, Number(p.clasico) || 0),

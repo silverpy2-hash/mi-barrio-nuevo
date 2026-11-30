@@ -38,8 +38,14 @@ const ACTIVOS = ['nuevo', 'preparacion', 'en_camino'];
 const MIN_ATENCION = 15, MIN_URGENTE = 30;
 
 // Catálogo por defecto. Si el TPV guardó config/menu se usa ese (mismo criterio que el TPV).
+const PERSONAL = { nombre: 'Pizza Personal (18 cm · 4 porciones)', corto: 'Personal', limite: 1, borde: 5000, precios: { clasico: 20000, especial: 25000, gourmet: 30000 } };
+function tamanosConPersonal(tamanos) {
+    const personal = tamanos.personal || {};
+    return { ...tamanos, personal: { ...PERSONAL, ...personal, limite: 1, precios: { ...PERSONAL.precios, ...personal.precios } } };
+}
 const MENU = {
     tamanos: {
+        personal: { ...PERSONAL, precios: { ...PERSONAL.precios } },
         'grande':      { nombre: 'Pizza Grande + Mediana muzza gratis', corto: 'Grande',     limite: 2, borde: 15000, precios: { clasico: 60000, especial: 75000, gourmet: 90000 } },
         'mediano':     { nombre: 'Pizza Mediana',                       corto: 'Mediana',    limite: 2, borde: 12000, precios: { clasico: 30000, especial: 40000, gourmet: 50000 } },
         'chico':       { nombre: 'Pizza Tren Chico',                    corto: 'Tren Chico', limite: 2, borde: 20000, precios: { clasico: 55000, especial: 65000, gourmet: 75000 } },
@@ -350,7 +356,7 @@ function escucharMenu() {
     cancelarMenu = onSnapshot(doc(db, 'config', 'menu'), (snap) => {
         if (!snap.exists()) return;
         const d = snap.data();
-        if (d.tamanos) MENU.tamanos = d.tamanos;
+        if (d.tamanos) MENU.tamanos = tamanosConPersonal(d.tamanos);
         if (d.sabores) MENU.sabores = d.sabores;
         if (d.extras) MENU.extras = d.extras.map(x => [x.id, x.nombre, Number(x.precio) || 0]);
         if (!MENU.tamanos[nuevo.tamano]) nuevo.tamano = Object.keys(MENU.tamanos)[0];

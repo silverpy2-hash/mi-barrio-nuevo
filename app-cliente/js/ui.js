@@ -207,7 +207,7 @@ function renderTamanos() {
     return `
       <button type="button" class="radio-card ${on ? 'border-accent bg-accent/5' : 'border-line'}" data-tamano="${k}" role="radio" aria-checked="${on}">
         <div class="font-bold text-center leading-tight">${escaparHtml(t.nombre)}</div>
-        <div class="text-xs text-center text-muted mt-1">Hasta ${t.limiteSabores} variedades</div>
+        <div class="text-xs text-center text-muted mt-1">${k === 'personal' ? '1 variedad · Sin promoción 2×1' : 'Hasta ' + t.limiteSabores + ' variedades'}</div>
         <div class="precios-tamano">
           ${filaPrecio('Clásico', t.clasico)}
           ${filaPrecio('Especial', t.especial)}

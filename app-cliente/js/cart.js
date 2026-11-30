@@ -98,6 +98,7 @@ export function setDescuento(monto) {
 // Pizzas
 export function agregarPizza(tamano, sabores, borde) {
   if (!tamano || !sabores?.length) return false;
+  if (tamano === 'personal' && sabores.length !== 1) return false;
   const precio = getPrecioPizza(tamano, sabores, !!borde);
   pizzas.push({ tamano, sabores: [...sabores], borde: !!borde, precio });
   notificar();

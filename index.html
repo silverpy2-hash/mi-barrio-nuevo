@@ -1042,6 +1042,8 @@ html[data-nuevo] #modal-pago button.bg-blue-600 { border-radius: 16px; }
         // ===== Varias pizzas =====
         const pedido = [];
         const nombresTamano = { 'grande': 'Pizza Grande + Mediana muzza gratis', 'chico': 'Pizza Tren Chico', 'tren-grande': 'Pizza Tren Grande', 'mediano': 'Pizza Mediana' };
+        matrizPrecios.personal = { clasico: 20000, especial: 25000, gourmet: 30000, limiteSabores: 1, nombre: 'Pizza Personal (18 cm · 4 porciones)', corto: 'Personal', borde: 5000 };
+        nombresTamano.personal = matrizPrecios.personal.nombre;
 
         function precioBorde(t) {
             const p = matrizPrecios[t];
@@ -1062,7 +1064,7 @@ html[data-nuevo] #modal-pago button.bg-blue-600 { border-radius: 16px; }
                         <input type="radio" name="tamano" value="${escaparHtml(k)}" ${on ? 'checked' : ''} onchange="actualizarInterfaz()" class="w-4 h-4 accent-red-600">
                         <div>
                             <span class="font-bold text-neutral-900 block">${escaparHtml(t.nombre)}</span>
-                            <span class="text-xs text-neutral-500">Hasta ${t.limiteSabores} variedades</span>
+                            <span class="text-xs text-neutral-500">${k === 'personal' ? '1 variedad · Sin promoción 2×1' : 'Hasta ' + t.limiteSabores + ' variedades'}</span>
                         </div>
                     </div>
                     <div class="text-right text-xs text-neutral-600">
@@ -1120,12 +1122,18 @@ html[data-nuevo] #modal-pago button.bg-blue-600 { border-radius: 16px; }
         // El panel guarda el menú en config/menu y esto lo aplica al instante
         window.aplicarMenuCliente = function (menu) {
             if (!menu || !menu.tamanos) return;
-            const claves = Object.keys(menu.tamanos);
+            const personal = menu.tamanos.personal || {};
+            const tamanosMenu = { ...menu.tamanos, personal: {
+                nombre: 'Pizza Personal (18 cm · 4 porciones)', corto: 'Personal', borde: 5000,
+                ...personal, limite: 1,
+                precios: { clasico: 20000, especial: 25000, gourmet: 30000, ...personal.precios }
+            } };
+            const claves = Object.keys(tamanosMenu);
             if (!claves.length) return;
             const anterior = (document.querySelector('input[name="tamano"]:checked') || {}).value;
             const nuevos = {};
             claves.forEach(k => {
-                const t = menu.tamanos[k] || {}, p = t.precios || {};
+                const t = tamanosMenu[k] || {}, p = t.precios || {};
                 nuevos[k] = {
                     clasico: Math.max(0, Number(p.clasico) || 0),
                     especial: Math.max(0, Number(p.especial) || 0),
@@ -1165,6 +1173,7 @@ html[data-nuevo] #modal-pago button.bg-blue-600 { border-radius: 16px; }
             }
             const tamano = obtenerTamanoSeleccionado();
             const { precioBasePizza } = calcularTotal();
+            if (tamano === 'personal' && sabores.length !== 1) { alert('Personal admite únicamente una variedad.'); return; }
             const borde = adicionales['borde-piz'] === 1;
             pedido.push({ tamano, sabores, borde, categoria: ['gourmet', 'especial', 'clasico'].find(c => Array.from(document.querySelectorAll('input[name="sabor"]:checked')).some(cb => cb.getAttribute('data-cat') === c)) || null, precio: precioBasePizza + (borde ? precioBorde(tamano) : 0) });
 
@@ -1409,6 +1418,7 @@ html[data-nuevo] #modal-pago button.bg-blue-600 { border-radius: 16px; }
             const lng = entrega ? document.getElementById('longitud').value : '';
             const tamano = obtenerTamanoSeleccionado();
             const saboresChecked = document.querySelectorAll('input[name="sabor"]:checked');
+            if (tamano === 'personal' && saboresChecked.length > 1) { alert('Personal admite únicamente una variedad.'); return; }
 
             if (!window.MESA_ACTUAL) {
                 if (!nombre) { alert('Ingresá tu nombre para confirmar el pedido.'); return; }
@@ -1583,6 +1593,7 @@ html[data-nuevo] #modal-pago button.bg-blue-600 { border-radius: 16px; }
 
         // Armar el borde de la pizza Grande apenas carga (sin esperar al mapa)
         cargarIngredientes();
+        renderTamanosMenu(obtenerTamanoSeleccionado());
         actualizarInterfaz();
         // Inicializar estado del botón de enviar (bloqueado hasta que marque ubicación)
         setTimeout(actualizarBotonEnviar, 100);

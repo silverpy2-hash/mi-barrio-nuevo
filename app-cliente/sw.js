@@ -4,8 +4,8 @@
    ========================================================================== */
 
 const CACHE_PREFIX = 'mi-barrio-cliente-';
-const STATIC_CACHE = CACHE_PREFIX + 'static-v12';
-const DYNAMIC_CACHE = CACHE_PREFIX + 'dynamic-v12';
+const STATIC_CACHE = CACHE_PREFIX + 'static-v13';
+const DYNAMIC_CACHE = CACHE_PREFIX + 'dynamic-v13';
 
 // Archivos estáticos a cachear al instalar
 const STATIC_ASSETS = [
