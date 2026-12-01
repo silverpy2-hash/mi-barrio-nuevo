@@ -25,6 +25,5 @@ export function crearRespuestaPedido(draft, menu, minutos) {
     lines.push(draft.tipo === 'delivery'
         ? `⏱️ Te estaría llegando en aproximadamente ${estimado} minutos. 😊`
         : `⏱️ Podés pasar a retirar en aproximadamente ${estimado} minutos. 😊`);
-    if (draft.cliente?.notas) lines.push('Observaciones: ' + draft.cliente.notas);
     return lines.join('\n');
 }
