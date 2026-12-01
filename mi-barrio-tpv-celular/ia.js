@@ -571,6 +571,7 @@ export function createMiBarrioIA(context = {}) {
         replyText: '',
         replyAvailable: false,
         replyConfirmed: false,
+        replySummary: false,
         replyMinutes: 10,
         replyTipo: null,
     };
@@ -609,7 +610,7 @@ export function createMiBarrioIA(context = {}) {
                 <p id="mbia-status" class="mbia-status" role="status" aria-live="polite"></p>
                 <div id="mbia-preview" class="mbia-preview"></div>
                 <section id="mbia-reply-box" class="mbia-reply" hidden>
-                    <div class="mbia-reply-head"><strong id="mbia-reply-title">Respuesta al cliente</strong><label>Minutos <input id="mbia-minutes" type="number" min="1" max="240" aria-label="Tiempo estimado en minutos"></label></div>
+                    <div class="mbia-reply-head"><strong id="mbia-reply-title">Respuesta al cliente</strong><label id="mbia-minutes-label">Minutos <input id="mbia-minutes" type="number" min="1" max="240" aria-label="Tiempo estimado en minutos"></label></div>
                     <textarea id="mbia-reply" class="mbia-input" rows="5" aria-label="Respuesta editable para el cliente"></textarea>
                     <button id="mbia-copy" type="button" class="mbia-btn mbia-btn-ghost">Copiar respuesta</button>
                 </section>
@@ -643,7 +644,11 @@ export function createMiBarrioIA(context = {}) {
     }
     function renderReply() {
         replyBox.hidden = !state.replyAvailable;
-        $('mbia-reply-title').textContent = state.replyConfirmed ? 'Pedido confirmado' : 'Respuesta al cliente';
+        $('mbia-reply-title').textContent = state.replySummary ? 'Resumen del pedido' : state.replyConfirmed ? 'Pedido confirmado' : 'Respuesta al cliente';
+        $('mbia-minutes-label').hidden = !!state.replySummary;
+        replyInput.readOnly = !!state.replySummary;
+        replyInput.setAttribute('aria-label', state.replySummary ? 'Resumen del pedido' : 'Respuesta editable para el cliente');
+        copyButton.textContent = state.replySummary ? 'Copiar' : 'Copiar respuesta';
         if (replyInput.value !== state.replyText) replyInput.value = state.replyText;
         minutesInput.value = state.replyMinutes;
         updateBusy();
@@ -651,6 +656,7 @@ export function createMiBarrioIA(context = {}) {
     function clearUnconfirmedReply() {
         if (state.replyConfirmed) return;
         state.replyText = ''; state.replyAvailable = false; state.replyTipo = null;
+        state.replySummary = false;
     }
     function updateReply(draft) {
         if (!draft?.listo) { clearUnconfirmedReply(); renderReply(); return; }
@@ -659,6 +665,7 @@ export function createMiBarrioIA(context = {}) {
         state.replyText = crearRespuestaPedido(draft, context.menu?.(), state.replyMinutes);
         state.replyAvailable = !!state.replyText;
         state.replyConfirmed = false;
+        state.replySummary = false;
         renderReply();
     }
     function renderImages() {
@@ -694,6 +701,7 @@ export function createMiBarrioIA(context = {}) {
         disposeImages();
         if (!keepReply) {
             state.replyText = ''; state.replyAvailable = false; state.replyConfirmed = false;
+            state.replySummary = false;
             state.replyTipo = null; state.replyMinutes = 10;
         }
         setStatus(''); renderImages(); renderPreview(); renderReply();
@@ -934,7 +942,7 @@ export function createMiBarrioIA(context = {}) {
         stopSpeech();
         const message = input.value.trim();
         const pedidos = typeof context.pedidos === 'function' ? context.pedidos() : [];
-        const local = !state.images.length ? parseOperacionesLocal(message, pedidos) : null;
+        const local = !state.images.length && input.dataset?.mbiaOrigen !== 'whatsapp_lab' ? parseOperacionesLocal(message, pedidos) : null;
         if (local?.operaciones) { await ejecutarOperaciones(local.operaciones); return; }
         if (local?.pregunta) {
             clearUnconfirmedReply();
@@ -1075,6 +1083,12 @@ export function createMiBarrioIA(context = {}) {
             preview.innerHTML = '';
             clearUnconfirmedReply();
             if (ok) input.value = ''; // evita repetir un cobro al volver a interpretar
+            if (ok && result?.resumenes?.length) {
+                state.replyText = result.resumenes.join('\n\n');
+                state.replyAvailable = true;
+                state.replyConfirmed = false;
+                state.replySummary = true;
+            }
             setStatus(mensaje, ok ? 'ok' : 'error');
             renderReply();
         } catch (e) {
@@ -1257,6 +1271,7 @@ export function createMiBarrioIA(context = {}) {
     });
     replyInput.addEventListener('input', () => { state.replyText = replyInput.value; updateBusy(); });
     minutesInput.addEventListener('change', () => {
+        if (state.replySummary) return;
         const value = Number(minutesInput.value);
         if (!(value >= 1 && value <= 240)) { minutesInput.value = state.replyMinutes; return; }
         state.replyMinutes = Math.round(value);
@@ -1294,7 +1309,10 @@ export function createMiBarrioIA(context = {}) {
         }
     });
     input.addEventListener('keydown', (event) => {
-        if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        if (event.key !== 'Enter' || event.isComposing || event.repeat) return;
+        const enterEnExtension = !event.shiftKey && !event.altKey &&
+            new URLSearchParams(win.location?.search || '').get('mbia_side_panel') === '1';
+        if (enterEnExtension || event.ctrlKey || event.metaKey) {
             event.preventDefault();
             interpretar();
         }

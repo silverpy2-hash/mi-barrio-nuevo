@@ -219,10 +219,42 @@ function operations(initial) {
         doc: (_, collection, id) => ({ id }), serverTimestamp: () => 123,
         runTransaction: async (_, cb) => cb({ get: async ref => ({ id: ref.id, exists: () => docs.has(ref.id), data: () => structuredClone(docs.get(ref.id)) }),
             update: (ref, update) => { writes.push(update); docs.set(ref.id, { ...docs.get(ref.id), ...update }); } }),
-        updateDoc: async (ref, update) => { tickets.push(update); docs.set(ref.id, { ...docs.get(ref.id), ...update }); } });
+        updateDoc: async (ref, update) => { tickets.push(update); docs.set(ref.id, { ...docs.get(ref.id), ...update }); },
+        getDocFromServer: async ref => ({ id: ref.id, exists: () => docs.has(ref.id), data: () => structuredClone(docs.get(ref.id)) }),
+        resumenDesdeTicket: p => JSON.stringify(p), htmlTicket: () => 'existing ticket' });
     vm.runInContext(html.slice(start, end), context);
-    return { docs, writes, tickets, run: (tipo, ids) => context.ejecutarOperacionesIA([{ tipo, ids, metodo: 'efectivo' }]) };
+    return { docs, writes, tickets, run: (tipo, ids) => context.ejecutarOperacionesIA([{ tipo, ids, metodo: 'efectivo' }]),
+        runAll: ops => context.ejecutarOperacionesIA(ops) };
 }
+
+test('summary reads fresh payment/state only after successful operations, including already-paid orders', async () => {
+    for (const pagado of [false, true]) {
+        const o = operations([{ ...pedidos[0], pagado, pago: pagado ? 'transferencia' : null }]);
+        const result = await o.runAll([{ tipo: 'cobrar', ids: ['a1'], metodo: 'efectivo' }, { tipo: 'resumen', ids: ['a1'] }]);
+        assert.equal(result.ok, true);
+        const summary = JSON.parse(result.resumenes[0]);
+        assert.equal(summary.pagado, true);
+        assert.equal(summary.pago, pagado ? 'transferencia' : 'efectivo');
+        assert.equal(o.writes.length, pagado ? 0 : 1);
+        assert.equal(o.tickets.length, pagado ? 0 : 1);
+    }
+    for (const [desde, hasta] of [['preparacion', 'en_camino'], ['en_camino', 'entregado']]) {
+        const o = operations([{ ...pedidos[0], estado: desde }]);
+        const result = await o.runAll([{ tipo: hasta, ids: ['a1'] }, { tipo: 'resumen', ids: ['a1'] }]);
+        const summary = JSON.parse(result.resumenes[0]);
+        assert.equal(summary.estado, hasta);
+        assert.equal(summary.pagado, false, 'changing state does not silently collect payment');
+    }
+});
+
+test('failed payment or transition never produces a success summary', async () => {
+    const o = operations([{ ...pedidos[0], estado: 'cancelado' }]);
+    for (const tipo of ['cobrar', 'entregado']) {
+        const result = await o.runAll([{ tipo, ids: ['a1'], metodo: 'efectivo' }, { tipo: 'resumen', ids: ['a1'] }]);
+        assert.equal(result.ok, false);
+        assert.equal(result.resumenes, undefined);
+    }
+});
 test('IA rejects a cancelled payment instead of claiming that it was already paid', async () => {
     const o = operations([{ ...pedidos[0], estado: 'cancelado' }]);
     const result = await o.run('cobrar', ['a1']);

@@ -61,6 +61,14 @@ export function resolverIds(texto, pedidos = []) {
         return match(lista.filter(p => tipo(p) === 'delivery').map(p => p.id));
     }
 
+    // Phone references must precede loose order numbers (0981 123456 is not order 981).
+    const telefonoCompleto = (t.match(/\+?\d[\d\s().-]{5,}\d/) || [])[0]?.replace(/\D/g, '');
+    if (telefonoCompleto && telefonoCompleto.length >= 7 && telefonoCompleto.length <= 15) {
+        const normal = value => String(value || '').replace(/\D/g, '').replace(/^595/, '').replace(/^0/, '');
+        return match(lista.filter(p => normal(p.cliente?.celular) === normal(telefonoCompleto) ||
+            String(p.cliente?.celular || '').replace(/\D/g, '').includes(telefonoCompleto)).map(p => p.id));
+    }
+
     // Número suelto con verbo: "cobrar el 25", "comanda 54", "entregá el 26".
     // Solo 1-4 dígitos: los importes y los teléfonos quedan afuera.
     const sueltos = unicos([...t.matchAll(/(?:^|[\s#])(\d{1,4})(?=\s|$|\.)/g)]
@@ -241,6 +249,28 @@ function dividirInstrucciones(mensaje) {
 // Returns { operaciones } for direct execution, { pregunta } only when the
 // target order cannot be identified, or null when Claude must interpret it.
 export function parseOperacionesLocal(mensaje, pedidos = []) {
+    const t = normalizar(mensaje);
+    const resumen = /\b(?:ticket resumido|(?:sacar|saca|sacame)\s+(?:el\s+)?resumen|resumen|copiar (?:el )?pedido|pasar (?:el )?pedido)\b/;
+    if (resumen.test(t)) {
+        // Summary commands stay local even if ambiguous or invalid. No Claude fallback.
+        if (/\b(?:no|nunca|sin)\b/.test(t)) return { pregunta: 'No ejecuté cambios: la instrucción contiene una negación.' };
+        const ids = resolverIds(t, pedidos);
+        if (ids.length !== 1) return { pregunta: ids.length > 1
+            ? 'Hay varios pedidos coincidentes. Indicá el número del pedido.'
+            : '¿De qué pedido, nombre, teléfono o mesa querés el resumen?' };
+        const resto = t.replace(resumen, ' ').trim();
+        const acciones = /\b(?:cobrar|pagar|entregado|camino|preparacion|cancelar|ticket|comanda|imprimir)\b/.test(resto);
+        if (acciones) {
+            const previa = parseLocal(resto, pedidos);
+            if (!previa?.operaciones?.length || previa.operaciones.some(op =>
+                !['cobrar', 'entregado', 'entregado_cobrado', 'en_camino'].includes(op.tipo) ||
+                op.ids.length !== 1 || op.ids[0] !== ids[0])) {
+                return { pregunta: previa?.pregunta || 'Indicá cobrar, entregar o en camino junto al número del pedido y resumen.' };
+            }
+            return { operaciones: [...previa.operaciones, { tipo: 'resumen', ids }] };
+        }
+        return { operaciones: [{ tipo: 'resumen', ids }] };
+    }
     const directo = parseLocal(mensaje, pedidos);
     if (!directo || directo.pregunta !== UNA_SOLA) return directo;
     // Dos acciones explícitas en una frase: "cobra el 25 y manda el 26 a cocina".

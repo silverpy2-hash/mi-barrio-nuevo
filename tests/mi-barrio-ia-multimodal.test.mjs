@@ -17,7 +17,7 @@ const jpeg = Buffer.from([255, 216, 255, 224, 0, 2, 255, 217]);
 const image = () => new Blob([jpeg], { type: 'image/jpeg' });
 const paste = count => ({ clipboardData: { items: Array.from({ length: count }, () => ({ kind: 'file', type: 'image/jpeg', getAsFile: image })) }, preventDefault() {} });
 
-function fixture() {
+function fixture(overrides = {}) {
     const nodes = new Map(), revoked = [], memory = new Map(), copied = [], bodies = [];
     let urlId = 0, saves = 0, fetchImpl = async () => response();
     function element() {
@@ -54,10 +54,64 @@ function fixture() {
         helpers: { waNumero: () => '', linkMaps: () => '', coordsDeMaps: () => null, nuevoCat: () => 'clasico', nuevoPrecio: () => 60000 },
         fetch: async (_url, options) => { bodies.push(JSON.parse(options.body)); return fetchImpl(options); },
         confirmarBorrador: async () => { saves++; return { ok: true }; },
+        ...overrides,
     });
     return { ia, nodes, win, memory, revoked, copied, bodies, auth,
         setFetch: fn => { fetchImpl = fn; }, get saves() { return saves; } };
 }
+
+test('local summary commands render compact copy UI without Claude, navigation or a second charge', async () => {
+    const ops = [];
+    const f = fixture({ pedidos: () => [{ id: 'p25', numero: 25, estado: 'nuevo' }],
+        ejecutarOperaciones: async operations => { ops.push(operations); return { ok: true, mensaje: 'Resumen listo.', resumenes: ['Pedido #25\nTOTAL: 60.000 Gs\nCobro: Cobrado'] }; } });
+    f.nodes.get('mbia-input').value = 'cobrar y resumen 25';
+    await f.ia.interpretar();
+    assert.equal(f.bodies.length, 0);
+    assert.equal(ops[0][0].metodo, 'efectivo');
+    assert.equal(ops[0][1].tipo, 'resumen');
+    assert.equal(f.nodes.get('mbia-reply-title').textContent, 'Resumen del pedido');
+    assert.equal(f.nodes.get('mbia-minutes-label').hidden, true);
+    assert.equal(f.nodes.get('mbia-copy').textContent, 'Copiar');
+    assert.equal(f.nodes.get('mbia-reply').readOnly, true);
+    await f.nodes.get('mbia-copy').emit('click');
+    assert.deepEqual(f.copied, [f.ia.state.replyText]);
+    f.ia.limpiar();
+    assert.equal(f.ia.state.replyAvailable, false);
+    f.nodes.get('mbia-input').value = 'resumen';
+    await f.ia.interpretar();
+    assert.equal(ops.length, 1);
+    assert.equal(f.bodies.length, 0);
+});
+
+test('ambiguous local summary asks only for identification and never calls the provider', async () => {
+    let executions = 0;
+    const f = fixture({ pedidos: () => [
+        { id: 'a', numero: 25, estado: 'nuevo', cliente: { nombre: 'Luján' } },
+        { id: 'b', numero: 26, estado: 'preparacion', cliente: { nombre: 'Luján' } },
+    ], ejecutarOperaciones: async () => { executions++; } });
+    f.nodes.get('mbia-input').value = 'cobrar y resumen Luján';
+    await f.ia.interpretar();
+    assert.match(f.nodes.get('mbia-status').textContent, /número del pedido/);
+    assert.equal(executions, 0);
+    assert.equal(f.bodies.length, 0);
+    assert.equal(f.ia.state.replyAvailable, false);
+});
+
+test('failed summary operation removes the prior summary instead of showing stale success', async () => {
+    let fail = false;
+    const f = fixture({ pedidos: () => [{ id: 'p25', numero: 25, estado: 'nuevo' }],
+        ejecutarOperaciones: async () => fail ? { ok: false, mensaje: 'Operación rechazada.' }
+            : { ok: true, mensaje: 'Resumen listo.', resumenes: ['Resumen anterior'] } });
+    f.nodes.get('mbia-input').value = 'resumen 25';
+    await f.ia.interpretar();
+    assert.equal(f.ia.state.replyAvailable, true);
+    fail = true;
+    f.nodes.get('mbia-input').value = 'entregar y resumen 25';
+    await f.ia.interpretar();
+    assert.equal(f.ia.state.replyAvailable, false);
+    assert.equal(f.ia.state.replyText, '');
+    assert.equal(f.bodies.length, 0);
+});
 
 test('resize limits pixels and long edge without upscaling small captures', () => {
     const size = imageLayout(3840, 2160);
