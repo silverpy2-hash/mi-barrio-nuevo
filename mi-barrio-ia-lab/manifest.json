@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "Mi Barrio IA 2",
+  "version": "2.0.0",
+  "version_name": "2.0.0",
+  "description": "Asistente de pedidos para la pestaña activa de WhatsApp Web. Lectura bajo demanda de hasta 30 mensajes.",
+  "minimum_chrome_version": "116",
+  "permissions": ["sidePanel", "tabs", "activeTab", "scripting"],
+  "host_permissions": ["https://pedido-delivery.vercel.app/*"],
+  "optional_host_permissions": ["https://web.whatsapp.com/*"],
+  "action": {
+    "default_title": "Abrir Mi Barrio IA 2",
+    "default_icon": "icon.png"
+  },
+  "icons": { "128": "icon.png" },
+  "background": { "service_worker": "background.js" },
+  "side_panel": { "default_path": "sidepanel.html" },
+  "commands": {
+    "leer-chat-whatsapp": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+L",
+        "mac": "Command+Shift+L"
+      },
+      "description": "Leer el chat de WhatsApp Web abierto (máx. 30 mensajes)"
+    }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; frame-src https://pedido-delivery.vercel.app; base-uri 'none'"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://pedido-delivery.vercel.app/mi-barrio-tpv-celular/index.html*"],
+      "all_frames": true,
+      "run_at": "document_idle",
+      "js": ["assistant-frame.js"]
+    }
+  ]
+}

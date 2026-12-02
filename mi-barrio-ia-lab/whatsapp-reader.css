@@ -1,0 +1,6 @@
+/* WhatsApp Web content script styles for Mi Barrio IA LAB
+ * Intentionally minimal — we do not modify the page visually.
+ * This file exists only to satisfy the manifest's content_scripts.css entry.
+ */
+
+/* No styles injected. The reader only extracts data. */
