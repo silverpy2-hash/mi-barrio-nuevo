@@ -18,6 +18,7 @@ export const IA_STORAGE_KEY = 'mbia.consumo.v1';
 export const IA_LAST_ORDER_KEY = 'mbia.ultimoPedido.v1';
 export const IA_DUPLICATE_WINDOW_MS = 2 * 60 * 1000;
 export const IA_MAX_MESSAGE = 1200;
+export const IA_MAX_WHATSAPP_MESSAGE = 12000;
 
 const INSTANCES = new WeakMap();
 
@@ -697,6 +698,7 @@ export function createMiBarrioIA(context = {}) {
         state.imageEpoch++;
         state.draft = null; state.raw = null; state.contextDraft = null;
         input.value = '';
+        resetInstructionOrigin();
         context.limpiarBorrador?.();
         disposeImages();
         if (!keepReply) {
@@ -705,6 +707,10 @@ export function createMiBarrioIA(context = {}) {
             state.replyTipo = null; state.replyMinutes = 10;
         }
         setStatus(''); renderImages(); renderPreview(); renderReply();
+    }
+    function resetInstructionOrigin() {
+        if (input.dataset) delete input.dataset.mbiaOrigen;
+        input.maxLength = IA_MAX_MESSAGE;
     }
     function limpiar() { resetInputs(); }
     async function pasteImages(event) {
@@ -941,8 +947,15 @@ export function createMiBarrioIA(context = {}) {
         if (state.loading || state.revalidando || state.confirming || state.imageBusy) return;
         stopSpeech();
         const message = input.value.trim();
+        const origen = input.dataset?.mbiaOrigen === 'whatsapp_lab' ? 'whatsapp_lab' : 'manual';
+        const messageLimit = origen === 'whatsapp_lab' ? IA_MAX_WHATSAPP_MESSAGE : IA_MAX_MESSAGE;
+        if (message.length > messageLimit) {
+            invalidateInput(true);
+            setStatus(`El máximo para ${origen === 'whatsapp_lab' ? 'WhatsApp' : 'instrucciones manuales'} es ${messageLimit} caracteres.`, 'error');
+            return;
+        }
         const pedidos = typeof context.pedidos === 'function' ? context.pedidos() : [];
-        const local = !state.images.length && input.dataset?.mbiaOrigen !== 'whatsapp_lab' ? parseOperacionesLocal(message, pedidos) : null;
+        const local = origen === 'manual' && !state.images.length ? parseOperacionesLocal(message, pedidos) : null;
         if (local?.operaciones) { await ejecutarOperaciones(local.operaciones); return; }
         if (local?.pregunta) {
             clearUnconfirmedReply();
@@ -951,7 +964,7 @@ export function createMiBarrioIA(context = {}) {
             renderPreview(); renderReply();
             return;
         }
-        const previousDraft = state.draft || state.contextDraft;
+        const previousDraft = origen === 'whatsapp_lab' ? null : state.draft || state.contextDraft;
         const outgoingDraft = previousDraft?.accion === 'pedido' ? rawFromDraft(previousDraft, true) : null;
         // Clear the confirmable draft BEFORE any validation/network failure.
         state.draft = null; state.raw = null; state.contextDraft = null;
@@ -986,11 +999,12 @@ export function createMiBarrioIA(context = {}) {
                 headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token },
                 body: JSON.stringify({
                     mensaje: message,
+                    origen,
                     borrador: outgoingDraft,
                     imagenes: state.images.map(({ mediaType, data }) => ({ mediaType, data })),
                     catalogo: buildCatalog(typeof context.menu === 'function' ? context.menu() : {}),
                     mesas: typeof context.mesas === 'function' ? context.mesas() : [],
-                    pedidos: candidatosParaIA(message, pedidos),
+                    pedidos: origen === 'whatsapp_lab' ? [] : candidatosParaIA(message, pedidos),
                 }),
                 signal: controller.signal,
             });
@@ -1008,6 +1022,13 @@ export function createMiBarrioIA(context = {}) {
                 return;
             }
             const raw = data.pedido;
+            if (origen === 'whatsapp_lab') {
+                if (!['pedido', 'no_entendido'].includes(raw?.accion) || raw.operaciones?.length) {
+                    setStatus('La conversación importada no puede ejecutar operaciones administrativas.', 'error');
+                    return;
+                }
+                if (raw.accion === 'pedido') raw.entrada = 'nuevo';
+            }
             if (raw?.accion === 'pedido' && previousDraft?.clienteSeleccionadoId &&
                 normalizarCliente(raw.cliente?.nombre) === normalizarCliente(previousDraft.cliente.nombre) &&
                 (!raw.cliente?.celular || context.helpers.waNumero(raw.cliente.celular) === previousDraft.cliente.celular)) {
@@ -1258,7 +1279,14 @@ export function createMiBarrioIA(context = {}) {
     send.addEventListener('click', interpretar);
     clearButton.addEventListener('click', limpiar);
     input.addEventListener('paste', pasteImages);
-    input.addEventListener('input', () => invalidateInput());
+    input.addEventListener('input', () => {
+        const wasImported = input.dataset?.mbiaOrigen === 'whatsapp_lab';
+        const emptied = !input.value.trim() && !state.images.length && !state.imageBusy;
+        // Editing customer data must never promote it to an admin instruction.
+        // Limpiar or an empty field explicitly starts a new manual instruction.
+        if (emptied) resetInstructionOrigin();
+        invalidateInput(wasImported && emptied);
+    });
     thumbnails.addEventListener('click', event => {
         if (state.confirming) return;
         const button = event.target.closest?.('[data-mbia-remove-image]');

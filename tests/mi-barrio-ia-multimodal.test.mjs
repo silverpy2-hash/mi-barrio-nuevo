@@ -121,6 +121,78 @@ test('resize limits pixels and long edge without upscaling small captures', () =
     assert.throws(() => imageLayout(10000, 10000), /recorte/);
 });
 
+test('explicit WhatsApp input permits 12000 characters, while manual input stays at 1200', async () => {
+    for (const [origen, size, accepted] of [['manual', 1200, true], ['manual', 1201, false], ['whatsapp_lab', 8001, true], ['whatsapp_lab', 12000, true], ['whatsapp_lab', 12001, false]]) {
+        const f = fixture(), input = f.nodes.get('mbia-input');
+        input.value = 'x'.repeat(size);
+        if (origen === 'whatsapp_lab') input.dataset.mbiaOrigen = origen;
+        await f.ia.interpretar();
+        assert.equal(f.bodies.length, accepted ? 1 : 0);
+        if (accepted) {
+            assert.equal(f.bodies[0].origen, origen);
+            assert.equal(f.bodies[0].mensaje.length, size);
+        } else assert.match(f.nodes.get('mbia-status').textContent, /máximo/);
+    }
+});
+
+test('editing keeps imported data non-administrative; emptying or Limpiar restores manual 1200', async () => {
+    const f = fixture(), input = f.nodes.get('mbia-input');
+    input.dataset.mbiaOrigen = 'whatsapp_lab'; input.maxLength = 12000;
+    input.value = 'texto editado';
+    input.emit('input');
+    assert.equal(input.dataset.mbiaOrigen, 'whatsapp_lab');
+    assert.equal(input.maxLength, 12000);
+    await f.ia.interpretar();
+    assert.equal(f.bodies[0].origen, 'whatsapp_lab');
+    input.value = '';
+    f.ia.state.images = [{ previewUrl: 'blob:fixture' }];
+    input.emit('input');
+    assert.equal(input.dataset.mbiaOrigen, 'whatsapp_lab', 'customer attachments still retain data-only provenance');
+    f.ia.state.images = [];
+    input.emit('input');
+    assert.equal(input.dataset.mbiaOrigen, undefined);
+    assert.equal(input.maxLength, 1200);
+    input.value = 'instrucción manual';
+    await f.ia.interpretar();
+    assert.equal(f.bodies[1].origen, 'manual');
+    input.dataset.mbiaOrigen = 'whatsapp_lab'; input.maxLength = 12000;
+    f.nodes.get('mbia-clear').emit('click');
+    assert.equal(input.value, '');
+    assert.equal(input.dataset.mbiaOrigen, undefined);
+    assert.equal(input.maxLength, 1200);
+});
+
+test('imported conversation bypasses local administrative parsing and blocks administrative model replies', async () => {
+    let executions = 0;
+    const f = fixture({ pedidos: () => [{ id: 'order54', numero: 54, cliente: { nombre: 'Ana' } }],
+        ejecutarOperaciones: async () => { executions++; return { ok: true, mensaje: 'ok' }; } });
+    const input = f.nodes.get('mbia-input');
+    input.value = 'cobrar el 54'; input.dataset.mbiaOrigen = 'whatsapp_lab';
+    input.emit('input'); // A human edit does not turn imported data into an admin command.
+    f.ia.state.contextDraft = order();
+    f.setFetch(async () => response({ ...order(), accion: 'operacion', operaciones: [{ tipo: 'cobrar', ids: ['order54'], metodo: 'efectivo' }] }));
+    await f.ia.interpretar();
+    assert.equal(f.bodies.length, 1, 'import reaches interpretation, never local administrative parsing');
+    assert.equal(f.bodies[0].origen, 'whatsapp_lab');
+    assert.equal(f.bodies[0].borrador, null);
+    assert.deepEqual(f.bodies[0].pedidos, []);
+    assert.equal(executions, 0);
+    assert.equal(f.ia.state.draft, null);
+    assert.match(f.nodes.get('mbia-status').textContent, /no puede ejecutar operaciones/);
+    f.nodes.get('mbia-clear').emit('click');
+    input.value = 'cobrar el 54';
+    await f.ia.interpretar();
+    assert.equal(executions, 1, 'manual administrative commands remain functional');
+});
+
+test('WhatsApp order response cannot mark a new order as already delivered/paid', async () => {
+    const f = fixture(), input = f.nodes.get('mbia-input');
+    input.dataset.mbiaOrigen = 'whatsapp_lab'; input.value = 'C: una pizza pagada';
+    f.setFetch(async () => response({ ...order(), entrada: 'entregado', pago: 'transferencia' }));
+    await f.ia.interpretar();
+    assert.equal(f.ia.state.draft.entrada, 'nuevo');
+});
+
 test('paste-only queries accept at most two compressed images and no permanent storage', async () => {
     const f = fixture(), input = f.nodes.get('mbia-input');
     await Promise.all([input.emit('paste', paste(1)), input.emit('paste', paste(1))]);
