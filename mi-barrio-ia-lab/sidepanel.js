@@ -22,6 +22,7 @@ let readVersion = 0;
 let pasteContext = null;
 let pasteChannel = null;
 let pasteBusy = false;
+let summaryPasteChannel = null;
 
 function isReadyStatus(value) {
     return value === 'ready' || value === 'lab_mode';
@@ -42,6 +43,10 @@ window.addEventListener('message', event => {
         pasteContext = null; pasteChannel = null;
     }
     frameReady = isReadyStatus(event.data.status);
+    if (frameReady && globalThis.crypto?.randomUUID) {
+        summaryPasteChannel ||= crypto.randomUUID();
+        frame.contentWindow.postMessage({ type: 'mbia-summary-paste-channel', channel: summaryPasteChannel }, APP_ORIGIN);
+    } else if (!frameReady) summaryPasteChannel = null;
     status.textContent = labels[event.data.status];
     status.hidden = isReadyStatus(event.data.status);
     status.dataset.error = String(event.data.status === 'unavailable');
@@ -58,6 +63,7 @@ document.getElementById('reload').addEventListener('click', () => {
     if (!window.confirm('Recargar descarta el borrador sin guardar. ¿Continuar?')) return;
     notified = false;
     frameReady = false;
+    summaryPasteChannel = null;
     readVersion++;
     pasteContext = null; pasteChannel = null;
     status.hidden = false;
@@ -206,7 +212,9 @@ function sendChatToAssistant(data, readId) {
 // Unlike read-only UI notifications, composer writes use extension messaging.
 // Website scripts cannot forge a trusted content-script runtime sender.
 globalThis.chrome?.runtime?.onMessage?.addListener((message, sender, sendResponse) => {
-    if (message?.type !== 'mbia-paste-response' || !pasteChannel || message.channel !== pasteChannel) return;
+    if (message?.type !== 'mbia-paste-response') return;
+    const channel = message.summary === true ? summaryPasteChannel : pasteChannel;
+    if (!channel || message.channel !== channel) return;
     let url;
     try { url = new URL(sender.url); } catch { return; }
     if (sender.id !== chrome.runtime.id || url.origin !== APP_ORIGIN ||
@@ -217,6 +225,7 @@ globalThis.chrome?.runtime?.onMessage?.addListener((message, sender, sendRespons
 });
 
 async function pasteResponse(message) {
+    if (message.summary === true) return pasteSummary(message);
     const target = pasteContext;
     if (pasteBusy || !frameReady || !target || target.readId !== readVersion || message.readId !== readVersion) {
         return { error: 'Primero leé el chat actual y generá su respuesta.' };
@@ -237,6 +246,30 @@ async function pasteResponse(message) {
     } catch {
         return { error: 'No pude acceder al chat leído. Volvé a Leer chat o usá Copiar respuesta.' };
     } finally { pasteBusy = false; }
+}
+
+async function pasteSummary(message) {
+    if (pasteBusy || !frameReady || message.channel !== summaryPasteChannel) return { error: 'El asistente cambió. Volvé a abrirlo.' };
+    if (typeof message.text !== 'string' || !message.text.trim() || message.text.length > 12000) return { error: 'El resumen está vacío o es demasiado largo.' };
+    pasteBusy = true;
+    try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (!tab || !/^https:\/\/web\.whatsapp\.com\//.test(tab.url || '')) return { error: 'Abrí el chat del destinatario en WhatsApp Web.' };
+        await requireActiveWhatsApp(tab.id);
+        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['whatsapp-compose.js'] });
+        await requireActiveWhatsApp(tab.id);
+        const captures = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => window.MBIAWhatsAppComposer.capture() });
+        const binding = captures[0]?.result;
+        if (!binding?.token || !binding.name) return { error: binding?.error || 'No pude verificar al destinatario. Usá Copiar.' };
+        if (!window.confirm(`¿Pegar el resumen en el chat de «${binding.name}»?\n\nNo se enviará ni reemplazará un borrador.`)) return { message: 'Pegado cancelado. No se escribió nada.' };
+        await requireActiveWhatsApp(tab.id);
+        if (!frameReady || message.channel !== summaryPasteChannel) return { error: 'El asistente cambió; no se pegó nada.' };
+        const results = await chrome.scripting.executeScript({ target: { tabId: tab.id },
+            func: (token, text) => window.MBIAWhatsAppComposer?.paste(token, text) || { error: 'El chat se recargó. No se pegó nada.' },
+            args: [binding.token, message.text] });
+        return results[0]?.result || { error: 'Revisá el chat antes de intentar pegar otra vez.' };
+    } catch { return { error: 'No pude pegar el resumen. Usá Copiar; no se envió nada.' }; }
+    finally { pasteBusy = false; }
 }
 
 function scheduleLoadNotice() {

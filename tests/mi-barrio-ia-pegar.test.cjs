@@ -178,7 +178,7 @@ test('switching tabs, stale reads, logout, clear and simultaneous clicks block w
     assert.equal(f.calls.length, 0);
 });
 
-test('button preserves Copy, rejects untrusted clicks and never pastes internal summaries', async () => {
+test('button preserves Copy, rejects untrusted clicks and uses recipient confirmation channel for summaries', async () => {
     const nodes = new Map();
     const f = { requests: [] };
     const node = id => ({ id, handlers: {}, disabled: false, hidden: false, value: '',
@@ -191,7 +191,7 @@ test('button preserves Copy, rejects untrusted clicks and never pastes internal 
     const context = vm.createContext({ document: { getElementById: id => nodes.get(id), createElement: () => node('') },
         chrome: { runtime: { sendMessage: async request => { f.requests.push(request); return { ok: true, message: 'Pegado, sin enviar' }; } } } });
     const source = adapter.slice(adapter.indexOf('    function syncPasteButton('), adapter.indexOf("    let lastStatus ="));
-    vm.runInContext("const isLab = true; let pasteChannel = 'channel', activeReadId = 7, pastePending = false;" + source + '\nsyncPasteButton()', context);
+    vm.runInContext("const isLab = true; let pasteChannel = 'channel', summaryPasteChannel = 'summary-channel', activeReadId = 7, pastePending = false;" + source + '\nsyncPasteButton()', context);
     const button = nodes.get('mbia-paste-whatsapp');
     assert.equal(button.textContent, 'Pegar en WhatsApp');
     assert.equal(nodes.get('mbia-copy').className, 'mbia-btn');
@@ -201,10 +201,31 @@ test('button preserves Copy, rejects untrusted clicks and never pastes internal 
     assert.equal(f.requests[0].text, 'Respuesta editada 😊');
     nodes.get('mbia-reply').readOnly = true;
     vm.runInContext('syncPasteButton()', context);
-    assert.equal(button.disabled, true);
+    assert.equal(button.disabled, false);
     await button.handlers.click({ isTrusted: true });
-    assert.equal(f.requests.length, 1);
+    assert.equal(f.requests.length, 2);
+    assert.equal(f.requests[1].summary, true);
+    assert.equal(f.requests[1].channel, 'summary-channel');
     nodes.get('mbia-reply').readOnly = false;
     nodes.get('mbia-clear').handlers.click();
     assert.equal(button.disabled, true);
+});
+
+test('summary paste confirms the current recipient without requiring Leer chat and cancels without writing', async () => {
+    for (const accept of [false, true]) {
+        const f = panelFixture();
+        vm.runInContext("pasteContext = null; pasteChannel = null; summaryPasteChannel = 'summary-channel';", f.context);
+        let inserted = 0;
+        f.context.window.confirm = text => { assert.match(text, /Delivery de prueba/); return accept; };
+        f.chrome.scripting.executeScript = async args => {
+            if (args.files) return [];
+            if (!args.args) return [{ result: { token: 'recipient-token', name: 'Delivery de prueba' } }];
+            inserted++;
+            assert.equal(args.args[0], 'recipient-token');
+            return [{ result: { ok: true } }];
+        };
+        const result = await f.request({ summary: true, channel: 'summary-channel', readId: null });
+        assert.equal(inserted, accept ? 1 : 0);
+        assert.equal(!!result.ok, accept);
+    }
 });

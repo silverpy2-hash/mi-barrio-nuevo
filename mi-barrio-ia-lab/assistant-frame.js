@@ -161,6 +161,7 @@
     let activeReadId = null;
     let pasteChannel = null;
     let pastePending = false;
+    let summaryPasteChannel = null;
 
     function clearChatDraft() {
         pasteChannel = null;
@@ -177,6 +178,11 @@
 
     window.addEventListener('message', event => {
         if (event.source !== window.parent || event.origin !== extensionOrigin) return;
+        if (event.data?.type === 'mbia-summary-paste-channel' && typeof event.data.channel === 'string') {
+            summaryPasteChannel = event.data.channel;
+            syncPasteButton();
+            return;
+        }
 
         // Handle clear command from sidepanel
         if (event.data?.type === 'mbia-side-panel-clear') {
@@ -306,12 +312,13 @@
             copy.insertAdjacentElement('afterend', button);
             button.addEventListener('click', async event => {
                 if (!event.isTrusted || button.disabled || pastePending) return;
-                if (!pasteChannel || box.hidden || reply.readOnly || copy.disabled || !reply.value.trim()) return;
+                const channel = reply.readOnly ? summaryPasteChannel : pasteChannel;
+                if (!channel || box.hidden || copy.disabled || !reply.value.trim()) return;
                 pastePending = true;
                 button.disabled = true;
                 try {
-                    const result = await chrome.runtime.sendMessage({ type: 'mbia-paste-response', channel: pasteChannel,
-                        readId: activeReadId, text: reply.value });
+                    const result = await chrome.runtime.sendMessage({ type: 'mbia-paste-response', channel,
+                        summary: !!reply.readOnly, readId: activeReadId, text: reply.value });
                     const status = document.getElementById('mbia-status');
                     if (status) {
                         status.textContent = result?.message || result?.error || 'No pude confirmar el pegado. Revisá el chat.';
@@ -325,7 +332,7 @@
             reply.addEventListener('input', syncPasteButton);
             document.getElementById('mbia-clear')?.addEventListener('click', () => { pasteChannel = null; syncPasteButton(); });
         }
-        const disabled = pastePending || !pasteChannel || box.hidden || reply.readOnly || copy.disabled || !reply.value.trim();
+        const disabled = pastePending || !(reply.readOnly ? summaryPasteChannel : pasteChannel) || box.hidden || copy.disabled || !reply.value.trim();
         if (button.disabled !== !!disabled) button.disabled = !!disabled;
     }
     let lastStatus = '';

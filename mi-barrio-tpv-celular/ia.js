@@ -261,6 +261,7 @@ function rawFromDraft(draft, paraProveedor = false) {
         raw.clienteSeleccionadoId = draft.clienteSeleccionadoId || null;
         raw.envio = draft.envio;
         raw.envioManual = draft.envioManual;
+        raw.clienteEditado = !!draft.clienteEditado;
     } else {
         // Saved addresses are recovered locally again on the next instruction.
         // Do not let Claude carry one customer's stored pin to a different one.
@@ -323,10 +324,10 @@ export async function prepararBorrador({ raw, menu, tramos, mesas, clientes, hel
     }
 
     // Client memory is searched locally. The full customer database never leaves the browser.
-    let coincidencias = buscarClientes(clientesSafe, rawClient, helpers.waNumero);
+    let coincidencias = source.clienteEditado ? [] : buscarClientes(clientesSafe, rawClient, helpers.waNumero);
     // Reuse the manual TPV's single-document lookup for phones/ids outside
     // the recent customer cache. Never send search results to the provider.
-    if (!coincidencias.length && typeof helpers.buscarFichaCliente === 'function') {
+    if (!source.clienteEditado && !coincidencias.length && typeof helpers.buscarFichaCliente === 'function') {
         try {
             const ficha = await helpers.buscarFichaCliente(source.clienteSeleccionadoId
                 ? { ...rawClient, id: source.clienteSeleccionadoId } : rawClient);
@@ -510,6 +511,7 @@ export async function prepararBorrador({ raw, menu, tramos, mesas, clientes, hel
         mesa,
         cliente: { ...cliente, nombre: nombreFinal },
         clienteSolicitado: { ...rawClient },
+        clienteEditado: source.clienteEditado === true,
         clienteSeleccionadoId: match?.id || null,
         clientesCoincidentes: match ? [] : coincidencias,
         pizzas,
@@ -575,6 +577,7 @@ export function createMiBarrioIA(context = {}) {
         replySummary: false,
         replyMinutes: 10,
         replyTipo: null,
+        edicionPendiente: false,
     };
     let revision = 0;
     let requestController = null;
@@ -682,6 +685,7 @@ export function createMiBarrioIA(context = {}) {
         if (state.draft) state.contextDraft = state.draft;
         if (fresh) state.contextDraft = null;
         state.draft = null; state.raw = null;
+        state.edicionPendiente = false;
         requestController?.abort(); requestController = null;
         revision++;
         state.loading = false; state.revalidando = false;
@@ -698,6 +702,7 @@ export function createMiBarrioIA(context = {}) {
         state.imageEpoch++;
         state.draft = null; state.raw = null; state.contextDraft = null;
         input.value = '';
+        state.edicionPendiente = false;
         resetInstructionOrigin();
         context.limpiarBorrador?.();
         disposeImages();
@@ -778,6 +783,7 @@ export function createMiBarrioIA(context = {}) {
     }
 
     function renderPreview() {
+        const editingOpen = preview.querySelector?.('.mbia-edit-controls')?.open === true;
         const draft = state.draft;
         if (!draft) {
             preview.innerHTML = '';
@@ -793,6 +799,30 @@ export function createMiBarrioIA(context = {}) {
         }
 
         const menu = typeof context.menu === 'function' ? context.menu() : {};
+        const editable = state.raw?.accion === 'pedido' ? state.raw : rawFromDraft(draft);
+        const flavors = unique(Object.values(menu.sabores || {}).flat());
+        const pizzaEditors = (editable.pizzas || []).map((pizza, index) => `
+            <div class="mbia-fix" data-mbia-pizza-row>
+                <label class="mbia-fix-label">Pizza ${index + 1} · tamaño
+                    <select class="mbia-input mbia-input-compact" data-mbia-field="tamano">
+                        <option value="">Seleccionar tamaño</option>${Object.entries(menu.tamanos || {}).map(([id, size]) => `<option value="${esc(id)}" ${id === pizza.tamano ? 'selected' : ''}>${esc(size.nombre || id)}</option>`).join('')}
+                    </select>
+                </label>
+                <label class="mbia-fix-label">Sabores (separados por /)
+                    <input class="mbia-input mbia-input-compact" data-mbia-field="sabores" list="mbia-sabores-edicion" value="${esc((pizza.sabores || []).join(' / '))}">
+                </label>
+                <label class="mbia-fix-label">Cantidad <input class="mbia-input mbia-input-compact" type="number" min="1" max="20" data-mbia-field="cantidad" value="${Number(pizza.cantidad) || 1}"></label>
+                <label><input type="checkbox" data-mbia-field="borde" ${pizza.borde ? 'checked' : ''}> Borde relleno</label>
+                <button type="button" data-mbia-quitar-pizza="${index}" class="mbia-btn mbia-btn-small">Quitar pizza</button>
+            </div>`).join('');
+        const extraEditors = (editable.extras || []).map((extra, index) => `
+            <div class="mbia-fix" data-mbia-extra-row>
+                <label class="mbia-fix-label">Extra <select class="mbia-input mbia-input-compact" data-mbia-field="id">
+                    <option value="">Seleccionar extra</option>${(menu.extras || []).map(item => `<option value="${esc(String(item[0]))}" ${String(item[0]) === String(extra.id) ? 'selected' : ''}>${esc(String(item[1]))}</option>`).join('')}
+                </select></label>
+                <label class="mbia-fix-label">Cantidad <input class="mbia-input mbia-input-compact" type="number" min="1" max="50" data-mbia-field="cantidad" value="${Number(extra.cantidad) || 1}"></label>
+                <button type="button" data-mbia-quitar-extra="${index}" class="mbia-btn mbia-btn-small">Quitar extra</button>
+            </div>`).join('');
         const pizzas = groupPizzas(draft.pizzas);
         const pizzaHtml = pizzas.map((pizza) => {
             const size = menu && menu.tamanos ? menu.tamanos[pizza.tamano] : null;
@@ -819,7 +849,7 @@ export function createMiBarrioIA(context = {}) {
             ? `<div class="mbia-fix">
                     <label class="mbia-fix-label" for="mbia-mapa">Link de Google Maps</label>
                     <div class="mbia-map-row">
-                        <input id="mbia-mapa" class="mbia-input mbia-input-compact" maxlength="500" value="${esc(draft.cliente.mapa || '')}" placeholder="Pegá el link largo (con @lat,lng)">
+                        <input id="mbia-mapa" class="mbia-input mbia-input-compact" maxlength="500" value="${esc(draft.cliente.mapa || draft.clienteSolicitado?.mapa || '')}" placeholder="Pegá el link largo (con @lat,lng)">
                         <button type="button" data-mbia-calcular class="mbia-btn mbia-btn-small">Calcular</button>
                     </div>
                     <div class="mbia-chips">${(typeof context.tramos === 'function' ? context.tramos() : []).map((tier) => {
@@ -855,7 +885,8 @@ export function createMiBarrioIA(context = {}) {
         preview.innerHTML = `
             ${issues ? `<ul class="mbia-issues">${issues}</ul>` : ''}
             ${summary}
-            <details class="mbia-edit-controls" ${draft.listo ? '' : 'open'}><summary>Editar datos</summary>
+            <details class="mbia-edit-controls" ${editingOpen || !draft.listo || state.edicionPendiente ? 'open' : ''}><summary>Editar datos</summary>
+            <fieldset style="border:0;padding:0;min-width:0" ${state.loading || state.revalidando || state.confirming ? 'disabled' : ''}>
             <div class="mbia-fix">
                 <label class="mbia-fix-label" for="mbia-cliente-buscar">Cliente</label>
                 <div class="mbia-map-row">
@@ -864,11 +895,33 @@ export function createMiBarrioIA(context = {}) {
                 </div>
                 ${clientChoices ? `<p>Elegí el cliente para completar sus datos:</p><div class="mbia-chips">${clientChoices}</div>` : ''}
             </div>
+            <div class="mbia-fix">
+                <label class="mbia-fix-label" for="mbia-nombre">Nombre del cliente</label>
+                <input id="mbia-nombre" class="mbia-input mbia-input-compact" maxlength="60" value="${esc(draft.cliente.nombre || '')}">
+                <label class="mbia-fix-label" for="mbia-celular">Celular</label>
+                <input id="mbia-celular" class="mbia-input mbia-input-compact" type="tel" inputmode="tel" maxlength="30" placeholder="0981 123 456" value="${esc(draft.cliente.celular || draft.clienteSolicitado?.celular || '')}">
+                <label class="mbia-fix-label" for="mbia-referencia">Dirección / referencia</label>
+                <input id="mbia-referencia" class="mbia-input mbia-input-compact" maxlength="500" value="${esc(draft.cliente.referencia || '')}">
+                <label class="mbia-fix-label" for="mbia-notas">Notas del pedido</label>
+                <textarea id="mbia-notas" class="mbia-input mbia-input-compact" maxlength="150" rows="2">${esc(draft.cliente.notas || '')}</textarea>
+            </div>
             <div class="mbia-fix"><span class="mbia-fix-label">Tipo de pedido</span><div class="mbia-chips">${typeButtons}</div></div>
             ${mesaButtons}
             ${deliveryFix}
+            ${draft.tipo === 'delivery' ? `<div class="mbia-fix"><label><input id="mbia-envio-auto" type="checkbox" ${!draft.envioManual ? 'checked' : ''}> Calcular envío automáticamente</label><label class="mbia-fix-label" for="mbia-envio-editar">Costo de envío manual (Gs)</label><input id="mbia-envio-editar" type="number" min="1" class="mbia-input mbia-input-compact" value="${Number(draft.envio) || ''}"></div>` : ''}
             <div class="mbia-fix"><span class="mbia-fix-label">Pago</span><div class="mbia-chips">${paymentButtons}<button type="button" data-mbia-pendiente class="mbia-chip ${!draft.pago ? 'is-on' : ''}">Pendiente de cobro</button></div></div>
             <div class="mbia-fix"><span class="mbia-fix-label">Cómo entra</span><div class="mbia-chips">${entryButtons}</div></div>
+            <datalist id="mbia-sabores-edicion">${flavors.map(flavor => `<option value="${esc(flavor)}"></option>`).join('')}</datalist>
+            <div class="mbia-fix"><span class="mbia-fix-label">Pizzas</span>${pizzaEditors}<button type="button" data-mbia-agregar-pizza class="mbia-btn mbia-btn-small">+ Agregar pizza</button></div>
+            <div class="mbia-fix"><span class="mbia-fix-label">Extras / bebidas</span>${extraEditors}<button type="button" data-mbia-agregar-extra class="mbia-btn mbia-btn-small">+ Agregar extra</button></div>
+            <div class="mbia-fix">
+                <label class="mbia-fix-label" for="mbia-descuento-tipo">Descuento</label>
+                <select id="mbia-descuento-tipo" class="mbia-input mbia-input-compact">${[['ninguno', 'Sin descuento'], ['monto', 'Monto en Gs'], ['porcentaje', 'Porcentaje (solo pizzas)']].map(([id, label]) => `<option value="${id}" ${(editable.descuento?.tipo || 'ninguno') === id ? 'selected' : ''}>${label}</option>`).join('')}</select>
+                <input id="mbia-descuento-valor" class="mbia-input mbia-input-compact" type="number" min="0" aria-label="Valor del descuento" value="${Number(editable.descuento?.valor) || 0}">
+                <input id="mbia-descuento-motivo" class="mbia-input mbia-input-compact" maxlength="100" aria-label="Motivo del descuento" placeholder="Motivo del descuento" value="${esc(editable.descuento?.motivo || '')}">
+            </div>
+            <button type="button" data-mbia-aplicar-edicion class="mbia-btn mbia-btn-primary" ${state.revalidando ? 'disabled' : ''}>Aplicar cambios y recalcular</button>
+            </fieldset>
             </details>
             <ul class="mbia-items">${pizzaHtml}${extrasHtml}</ul>
             <div class="mbia-totals">
@@ -879,15 +932,47 @@ export function createMiBarrioIA(context = {}) {
             </div>
             ${maps}
             <div class="mbia-confirm-row">
-                <button type="button" data-mbia-confirmar class="mbia-btn mbia-btn-primary" ${draft.listo && !state.confirming && !state.revalidando && !state.loading ? '' : 'disabled'}>${state.confirming ? 'Guardando…' : '✅ Confirmar pedido · ' + gs(draft.total)}</button>
+                <button type="button" data-mbia-confirmar class="mbia-btn mbia-btn-primary" ${draft.listo && !state.edicionPendiente && !state.confirming && !state.revalidando && !state.loading ? '' : 'disabled'}>${state.confirming ? 'Guardando…' : '✅ Confirmar pedido · ' + gs(draft.total)}</button>
                 <button type="button" data-mbia-editar class="mbia-btn mbia-btn-ghost">✏️ Editar en formulario</button>
             </div>`;
+    }
+
+    function leerEdicion() {
+        const cliente = { ...state.draft.cliente };
+        for (const [field, id] of Object.entries({ nombre: 'mbia-nombre', celular: 'mbia-celular', referencia: 'mbia-referencia', notas: 'mbia-notas', mapa: 'mbia-mapa' })) {
+            if ($(id)) cliente[field] = $(id).value.trim();
+        }
+        const patch = { cliente, clienteEditado: !!state.draft.clienteEditado || Object.keys(cliente).some(key => cliente[key] !== (state.draft.cliente[key] || '')),
+            pizzas: Array.from(preview.querySelectorAll('[data-mbia-pizza-row]'), row => ({
+                tamano: row.querySelector('[data-mbia-field="tamano"]').value,
+                sabores: row.querySelector('[data-mbia-field="sabores"]').value.split(/\s*[\/;,\n]\s*/).filter(Boolean),
+                cantidad: Number(row.querySelector('[data-mbia-field="cantidad"]').value),
+                borde: row.querySelector('[data-mbia-field="borde"]').checked,
+            })),
+            extras: Array.from(preview.querySelectorAll('[data-mbia-extra-row]'), row => ({ id: row.querySelector('[data-mbia-field="id"]').value,
+                cantidad: Number(row.querySelector('[data-mbia-field="cantidad"]').value) })),
+            descuento: { tipo: $('mbia-descuento-tipo').value, valor: Number($('mbia-descuento-valor').value), motivo: $('mbia-descuento-motivo').value.trim() } };
+        if ($('mbia-envio-auto')) {
+            patch.envioAutomatico = $('mbia-envio-auto').checked;
+            if (!patch.envioAutomatico) patch.envio = Number($('mbia-envio-editar').value);
+        }
+        return patch;
     }
 
     async function revalidar(patch = {}) {
         if (!state.draft || state.draft.accion !== 'pedido' || state.revalidando || state.confirming || state.loading) return;
         const base = rawFromDraft(state.draft);
         if (!base) return;
+        if (state.edicionPendiente) patch = { ...leerEdicion(), ...patch };
+        if (state.raw?.pizzas) base.pizzas = state.raw.pizzas;
+        if (state.raw?.extras) base.extras = state.raw.extras;
+        if (state.raw?.descuento) base.descuento = state.raw.descuento;
+        if (patch.cliente) base.cliente = { ...patch.cliente };
+        if (patch.clienteEditado !== undefined) base.clienteEditado = patch.clienteEditado;
+        if (base.clienteEditado) base.clienteSeleccionadoId = null;
+        if (patch.pizzas) base.pizzas = patch.pizzas;
+        if (patch.extras) base.extras = patch.extras;
+        if (patch.descuento) base.descuento = patch.descuento;
         if (patch.tipo) {
             base.tipo = patch.tipo;
             if (patch.tipo !== 'local') base.mesa = null;
@@ -900,9 +985,10 @@ export function createMiBarrioIA(context = {}) {
         if (patch.clienteQuery !== undefined) {
             base.cliente = { nombre: patch.clienteQuery, celular: null, mapa: null, referencia: null, notas: base.cliente.notas };
             base.clienteSeleccionadoId = null;
+            base.clienteEditado = false;
             base.envioManual = false;
         }
-        if (patch.clienteId !== undefined) base.clienteSeleccionadoId = patch.clienteId;
+        if (patch.clienteId !== undefined) { base.clienteSeleccionadoId = patch.clienteId; base.clienteEditado = false; }
         if (patch.pago !== undefined) base.pago = patch.pago;
         if (patch.entrada !== undefined) base.entrada = patch.entrada;
         if (patch.mapa !== undefined) base.cliente.mapa = patch.mapa;
@@ -910,6 +996,9 @@ export function createMiBarrioIA(context = {}) {
             base.envio = patch.envio;
             base.envioManual = true;
         }
+        if (patch.envioAutomatico) base.envioManual = false;
+        if (base.tipo !== 'delivery') { base.envio = 0; base.envioManual = false; }
+        state.edicionPendiente = false;
         state.revalidando = true;
         const currentRevision = revision;
         clearUnconfirmedReply(); renderReply(); updateBusy();
@@ -1069,6 +1158,7 @@ export function createMiBarrioIA(context = {}) {
             state.raw = raw;
             state.draft = draft;
             state.contextDraft = draft;
+            state.edicionPendiente = false;
             updateReply(draft);
             setStatus(
                 draft.errores.length ? 'Revisá los avisos antes de confirmar.' : (draft.listo ? 'Pedido listo para confirmar.' : 'Faltan datos para confirmar.'),
@@ -1126,7 +1216,7 @@ export function createMiBarrioIA(context = {}) {
     }
 
     async function confirmar() {
-        if (!state.draft || state.draft.accion !== 'pedido' || !state.draft.listo || state.confirming || state.loading || state.revalidando) return;
+        if (!state.draft || state.draft.accion !== 'pedido' || !state.draft.listo || state.edicionPendiente || state.confirming || state.loading || state.revalidando) return;
         const hash = huellaPedido(state.draft);
         const last = leerUltimoPedido(storage);
         if (last && last.h === hash && Date.now() - last.at < IA_DUPLICATE_WINDOW_MS) {
@@ -1163,6 +1253,7 @@ export function createMiBarrioIA(context = {}) {
     }
 
     function editar() {
+        if (state.edicionPendiente) { setStatus('Aplicá los cambios antes de abrir el formulario.', 'warn'); return; }
         if (!state.draft || state.draft.accion !== 'pedido' || state.loading || state.revalidando || state.confirming) return;
         const result = context.aplicarBorrador(state.draft);
         if (!result || !result.ok) {
@@ -1182,6 +1273,16 @@ export function createMiBarrioIA(context = {}) {
         if (!button) return;
         const data = button.dataset || {};
         if (state.revalidando || state.loading || state.confirming) return;
+        if ('mbiaAplicarEdicion' in data) { revalidar(leerEdicion()); return; }
+        if ('mbiaAgregarPizza' in data || 'mbiaQuitarPizza' in data || 'mbiaAgregarExtra' in data || 'mbiaQuitarExtra' in data) {
+            const patch = leerEdicion();
+            const menu = context.menu?.() || {};
+            if ('mbiaAgregarPizza' in data) patch.pizzas.push({ tamano: menu.tamanos?.grande ? 'grande' : Object.keys(menu.tamanos || {})[0], sabores: [], borde: false, cantidad: 1 });
+            if ('mbiaQuitarPizza' in data) patch.pizzas.splice(Number(data.mbiaQuitarPizza), 1);
+            if ('mbiaAgregarExtra' in data) patch.extras.push({ id: String(menu.extras?.[0]?.[0] || ''), cantidad: 1 });
+            if ('mbiaQuitarExtra' in data) patch.extras.splice(Number(data.mbiaQuitarExtra), 1);
+            revalidar(patch); return;
+        }
         if ('mbiaBuscarCliente' in data) {
             revalidar({ clienteQuery: $('mbia-cliente-buscar').value.trim() });
             return;
@@ -1324,6 +1425,16 @@ export function createMiBarrioIA(context = {}) {
         }
     });
     preview.addEventListener('click', onPreviewClick);
+    const marcarEdicion = event => {
+        if (!event.target?.closest?.('.mbia-edit-controls') || event.target.id === 'mbia-cliente-buscar') return;
+        state.edicionPendiente = true;
+        const confirm = preview.querySelector('[data-mbia-confirmar]');
+        if (confirm) confirm.disabled = true;
+        clearUnconfirmedReply(); renderReply();
+        setStatus('Aplicá los cambios para recalcular antes de confirmar.', 'warn');
+    };
+    preview.addEventListener('input', marcarEdicion);
+    preview.addEventListener('change', marcarEdicion);
     preview.addEventListener('keydown', (event) => {
         if (event.key === 'Enter' && event.target?.id === 'mbia-cliente-buscar') {
             event.preventDefault();

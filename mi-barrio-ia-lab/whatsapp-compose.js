@@ -18,7 +18,7 @@
         if (!name || !anchors.length) return { error: 'No pude vincular el chat con seguridad. Usá Copiar respuesta.' };
         const token = crypto.randomUUID();
         context = { main, header, name, anchors, token };
-        return { token };
+        return { token, name };
     }
 
     function sameChat(token) {
