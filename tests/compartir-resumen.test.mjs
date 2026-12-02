@@ -88,7 +88,7 @@ test('ambiguous, missing, negated or conflicting summaries ask locally and do no
 test('both TPVs reuse the ticket generator and show share even without a phone', () => {
     for (const file of ['panel_nuevo.html', 'mi-barrio-tpv-celular/index.html']) {
         const html = readFileSync(new URL('../' + file, import.meta.url), 'utf8');
-        assert.match(html, /import \{ resumenDesdeTicket, compartirTextoResumen \} from/);
+        assert.match(html, /import \{ resumenDesdeTicket, compartirTextoResumen(?:, resumenParaRepartidor)? \} from/);
         assert.match(html, /resumenDesdeTicket\(p, htmlTicket\(p, false\)\)/);
         const contact = html.slice(html.indexOf('<div class="pedido-cabecera'), html.indexOf('<div class="pedido-total', html.indexOf('<div class="pedido-cabecera')));
         assert.ok(contact.indexOf("` : ''}") < contact.indexOf('data-accion="compartir-resumen"'));

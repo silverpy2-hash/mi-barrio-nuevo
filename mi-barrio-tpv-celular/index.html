@@ -1468,7 +1468,7 @@
     <!-- Mi Barrio IA: configuración pública (solo el endpoint). Si falta, el asistente no se activa. -->
     <script src="./ia-config.js"></script>
     <script type="module">
-        import { resumenDesdeTicket, compartirTextoResumen } from '../compartir-resumen.js';
+        import { resumenDesdeTicket, compartirTextoResumen, resumenParaRepartidor } from '../compartir-resumen.js';
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
         import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
         import { getFirestore, collection, query, orderBy, limit, onSnapshot, doc, updateDoc, serverTimestamp, writeBatch, getDocs, addDoc, deleteDoc, where, setDoc, getDoc, getDocFromServer, runTransaction, increment, getCountFromServer, documentId, startAfter, getDocsFromServer } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
@@ -2602,7 +2602,7 @@
                             const actual = await getDocFromServer(doc(db, 'pedidos', p.id));
                             if (!actual.exists()) throw new Error('El pedido ya no existe.');
                             const fresco = { ...actual.data(), id: actual.id };
-                            resumenes.push(resumenDesdeTicket(fresco, htmlTicket(fresco, false)));
+                            resumenes.push(resumenParaRepartidor(fresco));
                         }
                         hechos.push('Resumen listo para copiar');
                     } else if (op.tipo === 'consultar_activos') {

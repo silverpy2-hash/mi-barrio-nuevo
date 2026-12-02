@@ -221,7 +221,7 @@ function operations(initial) {
             update: (ref, update) => { writes.push(update); docs.set(ref.id, { ...docs.get(ref.id), ...update }); } }),
         updateDoc: async (ref, update) => { tickets.push(update); docs.set(ref.id, { ...docs.get(ref.id), ...update }); },
         getDocFromServer: async ref => ({ id: ref.id, exists: () => docs.has(ref.id), data: () => structuredClone(docs.get(ref.id)) }),
-        resumenDesdeTicket: p => JSON.stringify(p), htmlTicket: () => 'existing ticket' });
+        resumenParaRepartidor: p => JSON.stringify(p), htmlTicket: () => 'existing ticket' });
     vm.runInContext(html.slice(start, end), context);
     return { docs, writes, tickets, run: (tipo, ids) => context.ejecutarOperacionesIA([{ tipo, ids, metodo: 'efectivo' }]),
         runAll: ops => context.ejecutarOperacionesIA(ops) };

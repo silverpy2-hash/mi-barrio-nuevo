@@ -36,6 +36,43 @@ export function resumenDesdeTicket(p, html, Parser = globalThis.DOMParser) {
     return lines.join('\n');
 }
 
+// Compact IA-only handoff. The existing TPV/ticket summary above is unchanged.
+export function resumenParaRepartidor(p) {
+    const c = p.cliente || {};
+    const lines = [`Pedido ${p.numero ? '#' + p.numero : '#--'}`, 'Cliente: ' + (c.nombre || 'Sin nombre')];
+    const productos = new Map();
+    for (const pizza of p.pizzas || []) {
+        const sabores = (pizza.sabores || []).join(' / ');
+        const nombre = (pizza.nombre || pizza.tamano || 'Pizza') + (sabores ? ': ' + sabores : '') + (pizza.borde ? ' · borde relleno' : '');
+        productos.set(nombre, (productos.get(nombre) || 0) + (Number(pizza.cantidad) || 1));
+    }
+    for (const [nombre, cantidad] of productos) lines.push(`• ${cantidad} × ${nombre}`);
+    for (const extra of p.extras || []) lines.push(`• ${Number(extra.cantidad) || 1} × ${extra.item || extra.nombre || 'Extra'}`);
+    const total = Number(p.total);
+    lines.push(p.pagado ? 'A cobrar: 0 Gs — ya pagado'
+        : p.total != null && String(p.total).trim() && Number.isFinite(total) && total >= 0 ? `A cobrar: ${total.toLocaleString('es-PY')} Gs` : 'A cobrar: consultar importe');
+    lines.push('Celular: ' + (c.celular || 'No registrado'));
+    let mapa = '';
+    for (const source of [c.mapa, c.direccion, p.mensaje]) {
+        for (const candidate of String(source || '').match(/https?:\/\/[^\s<>*]+/gi) || []) {
+            try {
+                const url = new URL(candidate);
+                const valid = ['maps.google.com', 'maps.app.goo.gl'].includes(url.hostname) ||
+                    (['google.com', 'www.google.com', 'goo.gl'].includes(url.hostname) && /^\/maps(?:[/?]|$)/.test(url.pathname));
+                if (valid && !url.username && !url.password) { mapa = url.href; break; }
+            } catch { /* Try the next saved source, never invent a location. */ }
+        }
+        if (mapa) break;
+    }
+    const lat = Number(c.lat), lng = Number(c.lng);
+    if (!mapa && c.lat != null && c.lng != null && String(c.lat).trim() && String(c.lng).trim() &&
+        Number.isFinite(lat) && Number.isFinite(lng) && (lat || lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+        mapa = `https://maps.google.com/?q=${lat},${lng}`;
+    }
+    lines.push('Ubicación: ' + (mapa || 'No registrada'));
+    return lines.join('\n');
+}
+
 export function esDispositivoMovil(nav = globalThis.navigator) {
     return nav.userAgentData?.mobile === true || /Android|iPhone|iPad|iPod/i.test(nav.userAgent || '') ||
         (nav.platform === 'MacIntel' && nav.maxTouchPoints > 1);
