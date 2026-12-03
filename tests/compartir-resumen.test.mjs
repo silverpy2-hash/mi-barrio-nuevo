@@ -63,6 +63,15 @@ test('summary aliases and order references resolve locally without implying a pa
     assert.deepEqual(parseOperacionesLocal('resumen mesa 2', pedidos), { operaciones: [{ tipo: 'resumen', ids: ['b'] }] });
 });
 
+test('client names saved with the order number resolve by name, with or without that number', () => {
+    const clientes = [{ id: 'm', numero: 112, estado: 'nuevo', cliente: { nombre: 'Mario 34', celular: '595992657534' } }];
+    for (const command of ['resumen mario', 'resumen mario34', 'resumen merio34', 'sacar resumen de mario',
+        'copiar pedido mario']) {
+        assert.deepEqual(parseOperacionesLocal(command, clientes), { operaciones: [{ tipo: 'resumen', ids: ['m'] }] }, command);
+    }
+    assert.match(parseOperacionesLocal('resumen pedro', clientes)?.pregunta || '', /pedido|nombre/i);
+});
+
 test('combined commands sequence mutation before summary and cash remains default', () => {
     for (const [command, tipo] of [['cobrar', 'cobrar'], ['entregar', 'entregado'], ['en camino', 'en_camino']]) {
         const result = parseOperacionesLocal(`${command} y resumen pedido 25`, pedidos);

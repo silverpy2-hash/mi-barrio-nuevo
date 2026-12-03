@@ -28,6 +28,23 @@ const numero = p => Number(p?.numero) > 0 ? Number(p.numero) : null;
 const nombre = p => String(p?.cliente?.nombre || p?.cliente || '');
 const unicos = values => [...new Set(values.filter(Boolean))];
 
+// 0.8 similarity tolerates one wrong letter in a 5-letter name ("merio" → "mario").
+function parentesco(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+        let diag = prev[0];
+        prev[0] = i;
+        for (let j = 1; j <= b.length; j++) {
+            const temp = prev[j];
+            prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
+            diag = temp;
+        }
+    }
+    return 1 - prev[b.length] / Math.max(a.length, b.length) >= 0.8;
+}
+
 // "pedido 54", "pedido nr 54", "pedid nro. 54", "n° 54", "#54".
 const REF_NUMERO = /(?:pedidos?|pedid[oa]?|orden|ord\.?|n[°º]|nro\.?|nr\.?|numero|num\.?)\s*#?\s*(\d+)|#\s*(\d+)/g;
 
@@ -84,12 +101,25 @@ export function resolverIds(texto, pedidos = []) {
         return ids;
     }
 
+    // Saved names may carry the order number ("Mario 34"). Ignore digits on both
+    // sides so "mario" and "mario34" find that client; digits are never an order
+    // reference here, the number/phone checks already ran above. Typos are
+    // accepted at 80% similarity, as requested for dictated names.
+    const soloNombre = value => normalizar(value).replace(/\d+/g, ' ').replace(/\s+/g, ' ').trim();
+    const tNombre = ' ' + t.replace(/[^a-z0-9 ]/g, ' ').replace(/\d+/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+    const palabras = tNombre.trim().split(' ').filter(Boolean);
     const porNombre = lista.filter(p => {
-        const n = normalizar(nombre(p));
-        return n.length >= 3 && (' ' + t.replace(/[^a-z0-9 ]/g, ' ') + ' ').includes(' ' + n + ' ');
+        const partes = soloNombre(nombre(p)).split(' ').filter(Boolean);
+        const clave = partes.join('');
+        if (clave.length < 3) return false;
+        if (tNombre.includes(' ' + partes.join(' ') + ' ')) return true;
+        for (let i = 0; i + partes.length <= palabras.length; i++) {
+            if (parentesco(palabras.slice(i, i + partes.length).join(''), clave)) return true;
+        }
+        return false;
     });
     // Distinct names matching the same phrase are ambiguous: let Claude ask.
-    if (new Set(porNombre.map(p => normalizar(nombre(p)))).size > 1) return [];
+    if (new Set(porNombre.map(p => soloNombre(nombre(p)))).size > 1) return [];
     return match(porNombre.map(p => p.id));
 }
 

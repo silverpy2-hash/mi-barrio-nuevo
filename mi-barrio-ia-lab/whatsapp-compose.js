@@ -51,12 +51,10 @@
         selection.addRange(range);
         // Use the browser's editing operation so WhatsApp can process its normal
         // input event and undo stack. Never simulate Enter/click Send or set HTML.
-        // Insert explicit soft line breaks: a single multiline insertText can be
-        // flattened by WhatsApp's editor. These are editing commands, not Enter.
-        for (const [index, line] of text.replace(/\r\n/g, '\n').split('\n').entries()) {
-            if (index && !document.execCommand('insertLineBreak', false)) return { error: 'No pude conservar los saltos de línea. Revisá el borrador; no se envió nada.' };
-            if (line) document.execCommand('insertText', false, line);
-        }
+        // One insertion keeps the clipboard's line order intact; inserting line by
+        // line makes the web editor reorder the caret. These are editing commands,
+        // not Enter/Send.
+        document.execCommand('insertText', false, text);
         if (clean(editor.innerText || editor.textContent) !== clean(text)) {
             return { error: 'No pude confirmar el pegado completo. Revisá el borrador; no vuelvas a pegar sin comprobarlo.' };
         }
