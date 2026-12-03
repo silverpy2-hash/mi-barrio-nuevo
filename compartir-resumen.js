@@ -39,7 +39,8 @@ export function resumenDesdeTicket(p, html, Parser = globalThis.DOMParser) {
 // Compact IA-only handoff. The existing TPV/ticket summary above is unchanged.
 export function resumenParaRepartidor(p) {
     const c = p.cliente || {};
-    const lines = [`Pedido ${p.numero ? '#' + p.numero : '#--'}`, 'Cliente: ' + (c.nombre || 'Sin nombre')];
+    const lines = [`Pedido ${p.numero ? '#' + p.numero : '#--'}`, 'Cliente: ' + (c.nombre || 'Sin nombre'),
+        'Celular: ' + (c.celular || 'No registrado'), ''];
     const productos = new Map();
     for (const pizza of p.pizzas || []) {
         const sabores = (pizza.sabores || []).join(' / ');
@@ -48,10 +49,16 @@ export function resumenParaRepartidor(p) {
     }
     for (const [nombre, cantidad] of productos) lines.push(`• ${cantidad} × ${nombre}`);
     for (const extra of p.extras || []) lines.push(`• ${Number(extra.cantidad) || 1} × ${extra.item || extra.nombre || 'Extra'}`);
+    lines.push('');
+    if (p.tipo === 'delivery') {
+        const envio = Number(p.costoDelivery);
+        lines.push('Delivery: ' + (p.costoDelivery != null && Number.isFinite(envio) && envio >= 0 ? envio.toLocaleString('es-PY') + ' Gs' : 'No registrado'));
+    }
     const total = Number(p.total);
     lines.push(p.pagado ? 'A cobrar: 0 Gs — ya pagado'
         : p.total != null && String(p.total).trim() && Number.isFinite(total) && total >= 0 ? `A cobrar: ${total.toLocaleString('es-PY')} Gs` : 'A cobrar: consultar importe');
-    lines.push('Celular: ' + (c.celular || 'No registrado'));
+    const pagos = { efectivo: 'Efectivo', transferencia: 'Transferencia', pos: 'POS' };
+    if (p.pagado && pagos[p.pago]) lines.push('Pago: ' + pagos[p.pago]);
     let mapa = '';
     for (const source of [c.mapa, c.direccion, p.mensaje]) {
         for (const candidate of String(source || '').match(/https?:\/\/[^\s<>*]+/gi) || []) {
@@ -69,7 +76,7 @@ export function resumenParaRepartidor(p) {
         Number.isFinite(lat) && Number.isFinite(lng) && (lat || lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
         mapa = `https://maps.google.com/?q=${lat},${lng}`;
     }
-    lines.push('Ubicación: ' + (mapa || 'No registrada'));
+    lines.push('', 'Ubicación:', mapa || 'No registrada');
     return lines.join('\n');
 }
 

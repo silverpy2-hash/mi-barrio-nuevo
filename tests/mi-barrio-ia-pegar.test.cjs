@@ -21,7 +21,7 @@ function composerFixture() {
     Object.assign(f, { main, header, anchors: [anchor], editors: [editor], anchor, editor });
     const document = { visibilityState: 'visible', querySelector: () => f.main,
         createRange: () => ({ selectNodeContents(node) { assert.equal(node, editor); }, collapse() {} }),
-        execCommand(...args) { f.commands.push(args); if (f.inserts) f.draft = args[2]; return f.inserts; } };
+        execCommand(...args) { f.commands.push(args); if (f.inserts) f.draft += args[0] === 'insertLineBreak' ? '\n' : args[2]; return f.inserts; } };
     const window = { getSelection: () => ({ removeAllRanges() {}, addRange() {} }) };
     let token = 0;
     vm.runInNewContext(composer, { window, document, crypto: { randomUUID: () => 'token-' + ++token } });
@@ -35,9 +35,10 @@ test('paste inserts exact multiline plain text once, without any send action', (
     const text = '🍕 Tu pedido\nTotal: 91.000 Gs\n25 minutos 😊';
     assert.equal(f.api.paste(f.token, text).ok, true);
     assert.equal(f.draft, text);
-    assert.deepEqual(f.commands, [['insertText', false, text]]);
+    assert.deepEqual(f.commands, [['insertText', false, '🍕 Tu pedido'], ['insertLineBreak', false],
+        ['insertText', false, 'Total: 91.000 Gs'], ['insertLineBreak', false], ['insertText', false, '25 minutos 😊']]);
     assert.match(f.api.paste(f.token, text).error, /borrador/);
-    assert.equal(f.commands.length, 1);
+    assert.equal(f.commands.length, 5);
     assert.doesNotMatch(composer, /\.click\(|KeyboardEvent|dispatchEvent|fetch\(|XMLHttpRequest|setInterval|MutationObserver|innerHTML\s*=/);
 });
 
