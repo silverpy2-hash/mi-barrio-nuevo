@@ -4,6 +4,8 @@ export function commercialStore(api, context) {
     const M = window.MBComercial;
     const configRef = () => doc(db, 'config', 'comercial');
     const ledgerRef = id => doc(db, 'comercial_pedidos', id);
+    // Numbering restarts at 15 for every closed till: 15, 16, 17…
+    const NUMERO_INICIAL = 15;
     const payload = snap => snap.exists() ? { ...snap.data(), id: snap.id } : null;
     const admin = () => { if (!context.admin()) throw Error('Acceso administrativo requerido.'); };
     function byteGuard(value, max = 800000) {
@@ -185,8 +187,11 @@ export function commercialStore(api, context) {
                 byteGuard(close);
                 records.forEach(s => { byteGuard(s); tx.set(ledgerRef(s.pedidoId), s); });
                 tx.set(ref, close);
-                // Preserve numbering: resetting from a stale query can collide with new web orders.
-                tx.set(counterRef, { cierres: nro, fondo: 0 }, { merge: true });
+                // Each closed till restarts the order numbering at #15. The reset is a
+                // write inside this same transaction, so two terminals never hand out
+                // the same number, and numbers stay short (15…N) instead of growing
+                // forever. Archived orders from previous cycles keep their own number.
+                tx.set(counterRef, { cierres: nro, fondo: 0, ultimo: NUMERO_INICIAL - 1 }, { merge: true });
                 sources.forEach(p => tx.update(doc(db, 'pedidos', p.id), { estado: 'archivado', cierreId: ref.id, estadoActualizado: serverTimestamp() }));
                 expenses.forEach(g => tx.update(doc(db, 'gastos', g.id), { cierreId: ref.id }));
                 return { id: ref.id, close, records };

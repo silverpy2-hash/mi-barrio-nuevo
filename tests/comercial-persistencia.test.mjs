@@ -81,13 +81,13 @@ test('close regression: the certification checkbox and mandatory certification a
         assert.ok(call); assert.doesNotMatch(call, /certified/);
     }
 });
-test('atomic close stores immutable economics, links orders and keeps numbering monotonic', async () => {
+test('atomic close stores immutable economics, links orders and restarts numbering at 15', async () => {
     const { adapter, docs } = store(initial());
     const result = await adapter.close(closeArgs());
     assert.equal(docs.get('pedidos/p1').estado, 'archivado'); assert.equal(docs.get('pedidos/p1').cierreId, result.id);
     assert.equal(docs.get('comercial_pedidos/p1').cierreId, result.id); assert.equal(result.close.total, 30000);
     assert.equal(result.close.efectivoEsperado, 40000); assert.equal(result.close.diferencia, 0);
-    assert.equal(docs.get('config/contador').ultimo, 42); assert.equal(docs.get('config/contador').fondo, 0);
+    assert.equal(docs.get('config/contador').ultimo + 1, 15); assert.equal(docs.get('config/contador').fondo, 0);
     const before = JSON.stringify(docs.get('comercial_pedidos/p1'));
     await assert.rejects(adapter.meta('p1', { costoReparto: 1 }), /no se puede reescribir/);
     assert.equal(JSON.stringify(docs.get('comercial_pedidos/p1')), before);
