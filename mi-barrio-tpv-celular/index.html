@@ -1303,7 +1303,7 @@
     <div id="modal-nuevo" class="hidden fixed inset-0 z-40 bg-black/50 overflow-y-auto">
         <div class="max-w-2xl mx-auto min-h-screen bg-neutral-100">
             <div class="sticky top-0 z-10 bg-neutral-900 text-white px-4 py-3 flex items-center justify-between">
-                <h2 class="font-extrabold">➕ Nuevo pedido</h2>
+                <h2 id="nuevo-titulo" class="font-extrabold">➕ Nuevo pedido</h2>
                 <button id="nuevo-cerrar" type="button" class="text-xs bg-white/20 hover:bg-white/30 font-bold px-3 py-1.5 rounded-lg">✖ Cerrar</button>
             </div>
             <div class="px-4 py-5 space-y-4">
@@ -3052,6 +3052,7 @@
 
         let propios = new Set();   // pedidos cargados desde este panel (no suenan como "nuevo")
         let nuevo = { tipo: 'retiro', mesa: null, tamano: 'grande', sabores: [], borde: false, pizzas: [], extras: {}, pago: '', entrada: 'nuevo', guardando: false, envio: 0, distanciaKm: null, deliveryFuera: false, envioManual: false };
+        let edicionFormularioIA = null;
 
         function nuevoCat(sabores) {
             if (sabores.some(x => MENU.sabores.gourmet.includes(x))) return 'gourmet';
@@ -3231,14 +3232,15 @@
                 <button type="button" data-n-borde class="text-xs font-bold px-3 py-2 rounded-xl border ${nuevo.borde ? clsOn : clsOff}">🧀 Borde relleno (+${gs(t.borde)})</button>
                 <div class="flex items-center justify-between gap-2">
                     <div class="text-sm">${nuevo.sabores.length ? '<strong>' + esc(nuevo.sabores.join(' / ')) + '</strong><br><span class="text-xs text-neutral-500">' + esc(t.corto) + ' · ' + gs(precio) + '</span>' : '<span class="text-xs text-neutral-500">Elegí los sabores (máx. ' + t.limite + ')</span>'}</div>
-                    <button type="button" data-n-addpizza ${nuevo.sabores.length ? '' : 'disabled'} class="shrink-0 bg-neutral-800 hover:bg-black disabled:opacity-40 text-white text-sm font-bold px-4 py-2.5 rounded-xl">＋ Agregar pizza</button>
+                    <button type="button" data-n-addpizza ${nuevo.sabores.length ? '' : 'disabled'} class="shrink-0 bg-neutral-800 hover:bg-black disabled:opacity-40 text-white text-sm font-bold px-4 py-2.5 rounded-xl">${edicionFormularioIA && Number.isInteger(nuevo.pizzaEditandoIA) ? '✓ Terminar edición' : '＋ Agregar pizza'}</button>
                 </div>`;
+            if (edicionFormularioIA) $('nuevo-constructor').insertAdjacentHTML('beforeend', '<button type="button" data-n-nuevapizza class="text-sm font-bold px-3 py-2 rounded-xl border bg-white">＋ Otra pizza</button>');
 
             // pizzas agregadas
             $('nuevo-pizzas').innerHTML = nuevo.pizzas.map((z, i) => `
                 <div class="flex items-center justify-between gap-2 bg-neutral-50 rounded-xl px-3 py-2 text-sm">
                     <div><div class="font-bold">🍕 ${esc(MENU.tamanos[z.tamano].corto)}${z.borde ? ' · Borde relleno' : ''}</div><div class="text-xs text-neutral-600">${esc(z.sabores.join(' / '))}</div></div>
-                    <div class="flex items-center gap-2 shrink-0"><span class="font-semibold">${gs(z.precio)}</span><button type="button" data-n-delpizza="${i}" class="text-xs text-red-600 font-bold">✖</button></div>
+                    <div class="flex items-center gap-2 shrink-0"><span class="font-semibold">${gs(z.precio)}</span>${edicionFormularioIA ? `<button type="button" data-n-editarpizza="${i}" class="text-xs font-bold">✏️ Editar</button>` : ''}<button type="button" data-n-delpizza="${i}" class="text-xs text-red-600 font-bold">✖</button></div>
                 </div>`).join('');
 
             // extras
@@ -3268,7 +3270,7 @@
 
         function renderNuevoTotal() {
             const { sub, desc, env, total } = nuevoTotales();
-            if (!nuevo.guardando) $('nuevo-guardar').textContent = (esCamarero ? '📤 Enviar pedido · ' : '💾 Guardar pedido · ') + gs(total);
+            if (!nuevo.guardando) $('nuevo-guardar').textContent = (edicionFormularioIA ? '✓ Aplicar cambios y volver a IA · ' : esCamarero ? '📤 Enviar pedido · ' : '💾 Guardar pedido · ') + gs(total);
             $('nuevo-total').innerHTML = `
                 ${(desc > 0 || env > 0) ? `<div class="flex justify-between text-sm text-neutral-600"><span>Subtotal</span><span>${gs(sub)}</span></div>` : ''}${env > 0 ? `<div class="flex justify-between text-sm text-neutral-600"><span>🛵 Delivery</span><span>+ ${gs(env)}</span></div>` : ''}${desc > 0 ? `<div class="flex justify-between text-sm text-red-700"><span>Descuento</span><span>− ${gs(desc)}</span></div>` : ''}
                 <div class="flex justify-between items-center"><span class="font-bold">TOTAL</span><span class="text-2xl font-black text-red-700">${gs(total)}</span></div>`;
@@ -3297,6 +3299,7 @@
         }
 
         async function guardarNuevo() {
+            if (edicionFormularioIA) return aplicarEdicionFormularioIA();
             if (esDelivery || nuevo.guardando) return;
             nuevoMsg('nuevo-ok', ''); nuevoMsg('nuevo-error', '');
             const n = nuevo;
@@ -3425,8 +3428,18 @@
             if (!b) return;
             const d = b.dataset;
             nuevoMsg('nuevo-error', '');
-            if (b.id === 'nuevo-cerrar') { $('modal-nuevo').classList.add('hidden'); return; }
+            if (edicionFormularioIA?.aplicando) return;
+            if (b.id === 'nuevo-cerrar') { if (!cancelarEdicionFormularioIA()) $('modal-nuevo').classList.add('hidden'); return; }
             if (b.id === 'nuevo-guardar') { if (nuevo.agregarA) guardarAgregado(); else guardarNuevo(); return; }
+            if (edicionFormularioIA && d.nEditarpizza !== undefined) {
+                const index = Number(d.nEditarpizza), pizza = nuevo.pizzas[index];
+                if (!pizza) return;
+                nuevo.pizzaEditandoIA = index; nuevo.tamano = pizza.tamano; nuevo.sabores = pizza.sabores.slice(); nuevo.borde = !!pizza.borde;
+                renderNuevo(); return;
+            }
+            if (edicionFormularioIA && 'nNuevapizza' in d) {
+                nuevo.pizzaEditandoIA = null; nuevo.sabores = []; nuevo.borde = false; renderNuevo(); return;
+            }
             if (d.nTipo) {
                 nuevo.tipo = d.nTipo;
                 deliveryNuevoSeq++;
@@ -3448,22 +3461,25 @@
             else if ('nBorde' in d) { nuevo.borde = !nuevo.borde; }
             else if ('nAddpizza' in d) {
                 if (!nuevo.sabores.length) return;
-                nuevo.pizzas.push({ tamano: nuevo.tamano, categoria: nuevoCat(nuevo.sabores), sabores: nuevo.sabores.slice(), borde: nuevo.borde, precio: nuevoPrecio(nuevo.tamano, nuevo.sabores, nuevo.borde) });
+                if (edicionFormularioIA && Number.isInteger(nuevo.pizzaEditandoIA)) actualizarPizzaEdicionIA();
+                else nuevo.pizzas.push({ tamano: nuevo.tamano, categoria: nuevoCat(nuevo.sabores), sabores: nuevo.sabores.slice(), borde: nuevo.borde, precio: nuevoPrecio(nuevo.tamano, nuevo.sabores, nuevo.borde) });
+                nuevo.pizzaEditandoIA = null;
                 nuevo.sabores = []; nuevo.borde = false;
             }
-            else if (d.nDelpizza !== undefined) { nuevo.pizzas.splice(Number(d.nDelpizza), 1); }
+            else if (d.nDelpizza !== undefined) { nuevo.pizzas.splice(Number(d.nDelpizza), 1); if (edicionFormularioIA) { nuevo.pizzaEditandoIA = null; nuevo.sabores = []; nuevo.borde = false; } }
             else if (d.nExtra) { nuevo.extras[d.nExtra] = Math.max(0, (nuevo.extras[d.nExtra] || 0) + Number(d.delta)); }
             else if (d.nEnvio) { nuevo.envio = nuevo.envio === Number(d.nEnvio) ? 0 : Number(d.nEnvio); nuevo.envioManual = true; }
             else if (d.nPago) { nuevo.pago = nuevo.pago === d.nPago ? '' : d.nPago; }
             else if (d.nEntrada) { nuevo.entrada = d.nEntrada; }
             else return;
+            if (edicionFormularioIA && (d.nTam || d.nSabor || 'nBorde' in d)) actualizarPizzaEdicionIA();
             renderNuevo();
         });
 
         document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') { $('modal-nuevo').classList.add('hidden'); $('modal-caja').classList.add('hidden'); }
+            if (e.key === 'Escape') { if (!cancelarEdicionFormularioIA()) $('modal-nuevo').classList.add('hidden'); $('modal-caja').classList.add('hidden'); }
         });
-        $('modal-nuevo').addEventListener('click', (e) => { if (e.target === $('modal-nuevo')) $('modal-nuevo').classList.add('hidden'); });
+        $('modal-nuevo').addEventListener('click', (e) => { if (e.target === $('modal-nuevo') && !cancelarEdicionFormularioIA()) $('modal-nuevo').classList.add('hidden'); });
 
         // ===== Caja y cierre diario =====
         let tabCaja = 'hoy';
@@ -5253,6 +5269,73 @@ $('cfg-vista').addEventListener('click', (e) => {
             renderNuevo();
         }
 
+        // Temporary IA editing: this mode never reaches the Firestore save path.
+        function editarBorradorEnFormularioIA(draft, callbacks) {
+            if (edicionFormularioIA || nuevo.guardando || !$('modal-nuevo').classList.contains('hidden')) return { ok: false, error: 'Cerrá el formulario abierto antes de editar el borrador de IA.' };
+            const applied = aplicarBorradorIA(draft);
+            if (!applied.ok) return applied;
+            edicionFormularioIA = { ...callbacks, aplicando: false };
+            nuevo.pizzaEditandoIA = nuevo.pizzas.length ? 0 : null;
+            if (nuevo.pizzas.length) { nuevo.sabores = nuevo.pizzas[0].sabores.slice(); nuevo.borde = !!nuevo.pizzas[0].borde; }
+            $('nuevo-titulo').textContent = '✏️ Editar borrador de IA';
+            nuevoMsg('nuevo-error', '');
+            abrirFormularioIA();
+            return { ok: true };
+        }
+
+        function actualizarPizzaEdicionIA() {
+            const i = nuevo.pizzaEditandoIA;
+            if (!edicionFormularioIA || !Number.isInteger(i) || !nuevo.pizzas[i]) return;
+            nuevo.pizzas[i] = { tamano: nuevo.tamano, sabores: nuevo.sabores.slice(), borde: !!nuevo.borde,
+                categoria: nuevo.sabores.length ? nuevoCat(nuevo.sabores) : 'clasico',
+                precio: nuevo.sabores.length ? nuevoPrecio(nuevo.tamano, nuevo.sabores, nuevo.borde) : 0 };
+        }
+
+        function cancelarEdicionFormularioIA(volver = true) {
+            const session = edicionFormularioIA;
+            if (!session) return false;
+            if (session.aplicando && volver) return true;
+            edicionFormularioIA = null;
+            nuevo.pizzaEditandoIA = null;
+            nuevoLimpiar();
+            $('nuevo-titulo').textContent = '➕ Nuevo pedido';
+            $('modal-nuevo').classList.add('hidden');
+            if (volver) session.volver();
+            return true;
+        }
+
+        async function aplicarEdicionFormularioIA() {
+            const session = edicionFormularioIA;
+            if (!session || session.aplicando) return;
+            if (!Number.isInteger(nuevo.pizzaEditandoIA) && nuevo.sabores.length) { nuevoMsg('nuevo-error', 'Agregá la nueva pizza antes de aplicar los cambios.'); return; }
+            actualizarPizzaEdicionIA();
+            const raw = { accion: 'pedido', tipo: nuevo.tipo, mesa: nuevo.mesa, clienteEditado: true,
+                cliente: { nombre: $('nuevo-nombre').value.trim(), celular: $('nuevo-celular').value.trim(),
+                    mapa: $('nuevo-direccion').value.trim(), referencia: $('nuevo-referencia').value.trim(), notas: $('nuevo-notas').value.trim() },
+                pizzas: nuevo.pizzas.map(p => ({ tamano: p.tamano, sabores: p.sabores.slice(), borde: !!p.borde, cantidad: 1 })),
+                extras: Object.entries(nuevo.extras).filter(([, n]) => n > 0).map(([id, cantidad]) => ({ id, cantidad })),
+                pago: nuevo.pago || null, entrada: nuevo.entrada, envio: nuevo.envio, envioManual: nuevo.envioManual,
+                descuento: { tipo: 'monto', valor: Number($('nuevo-descuento').value) || 0, motivo: $('nuevo-motivo').value.trim() }, faltantes: [] };
+            session.aplicando = true;
+            const controls = Array.from($('modal-nuevo').querySelectorAll('input, select, textarea, button'), node => ({ node, disabled: node.disabled }));
+            controls.forEach(({ node }) => { node.disabled = true; });
+            try {
+                const result = await session.aplicar(raw);
+                if (edicionFormularioIA !== session) return;
+                if (!result?.ok) { nuevoMsg('nuevo-error', result?.error || 'Revisá el formulario antes de volver a IA.'); return; }
+                edicionFormularioIA = null; nuevo.pizzaEditandoIA = null;
+                nuevoLimpiar();
+                $('nuevo-titulo').textContent = '➕ Nuevo pedido';
+                $('modal-nuevo').classList.add('hidden');
+                session.volver();
+            } catch (e) { nuevoMsg('nuevo-error', 'No se pudieron aplicar los cambios: ' + e.message); }
+            finally {
+                session.aplicando = false;
+                controls.forEach(({ node, disabled }) => { node.disabled = disabled; });
+                renderNuevo();
+            }
+        }
+
         // Copia un borrador YA validado y cotizado por ia.js al estado y a los
         // campos que lee guardarNuevo(). Acá no se reimplementan reglas de negocio.
         function aplicarBorradorIA(draft) {
@@ -5358,7 +5441,9 @@ $('cfg-vista').addEventListener('click', (e) => {
                     aplicarBorrador: aplicarBorradorIA,
                     confirmarBorrador: confirmarBorradorIA,
                     abrirFormulario: abrirFormularioIA,
+                    editarBorrador: editarBorradorEnFormularioIA,
                     limpiarBorrador: () => {
+                        cancelarEdicionFormularioIA(false);
                         // Clear only a temporary form populated by IA, never a
                         // regular manual order or an in-flight Firebase save.
                         if (!nuevo.comandaPendienteIA || nuevo.guardando) return;

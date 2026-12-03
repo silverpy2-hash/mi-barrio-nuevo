@@ -23,7 +23,7 @@ Para respuestas al cliente se verifica el chat leído. Para **resúmenes**, abr�
 
 El resumen de pedido devuelto por la IA queda compacto para delivery: número, cliente, productos, importe pendiente, celular y enlace Maps. Los tickets y **Compartir resumen** del TPV mantienen su formato completo. Los cambios del editor o resumen web requieren publicación del TPV; recargar la extensión sola no actualiza el TPV alojado.
 
-En el borrador, **Editar datos** permite corregir nombre, celular, referencia, notas, pizzas (tamaño, sabores separados por `/`, cantidad y borde), extras, descuento y envío. Tipo, mesa y pago conservan sus controles. Usá **Aplicar cambios y recalcular** antes de confirmar. Los precios y totales se calculan con el menú; estos controles no editan pedidos ya guardados.
+En el borrador, **Editar en formulario** abre el mismo formulario limpio del TPV, con botones de tamaños y sabores, cliente, celular, ubicación, notas, extras, descuento, envío y pago. En las pizzas cargadas, **Editar** selecciona cuál modificar; los botones actualizan esa pizza y su importe. **Otra pizza** inicia una nueva. Usá **Aplicar cambios y volver a IA** para recalcular y regenerar la respuesta al cliente, sin guardar aún el pedido. Cerrar o cancelar conserva el borrador y la respuesta anteriores. Los cambios inválidos dejan el formulario abierto con el error; no borran la respuesta. Solo **Confirmar pedido** registra el pedido.
 
 ## Referencia histórica (anterior a 2.0.0)
 
