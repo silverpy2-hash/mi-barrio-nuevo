@@ -14,12 +14,11 @@ function pedido(overrides = {}) {
 test('IA delivery summary contains only order, customer, products, amount due, phone and one Maps link', () => {
     const p = pedido(), before = structuredClone(p);
     assert.equal(resumenParaRepartidor(p), [
-        'Pedido #89', 'Cliente: Cliente de prueba', 'Celular: 595981000000', '',
-        '• 1 × Pizza Tren Grande: Pollo bbq / Choclo / Muzza', '', 'Delivery: 6.000 Gs',
-        'A cobrar: 91.000 Gs', '', 'Ubicación:', 'https://maps.google.com/?q=-25.46755,-56.02118',
+        'Pedido #89', 'Cliente: Cliente de prueba', '• 1 × Pizza Tren Grande: Pollo bbq / Choclo / Muzza',
+        'A cobrar: 91.000 Gs', 'Celular: 595981000000', 'Ubicación: https://maps.google.com/?q=-25.46755,-56.02118',
     ].join('\n'));
     assert.deepEqual(p, before);
-    assert.doesNotMatch(resumenParaRepartidor(p), /85\.000|Estado:|Método|Nota interna|Dirección detallada|Referencia interna|GPS:/);
+    assert.doesNotMatch(resumenParaRepartidor(p), /85\.000|6\.000|Estado:|Método|Nota interna|Dirección detallada|Referencia interna|GPS:/);
 });
 
 test('paid orders cannot request collecting their total again; products retain quantities, borders and extras', () => {
@@ -40,28 +39,14 @@ test('saved Maps links work without GPS; invalid or missing locations and totals
         { direccion: 'https://www.google.com/maps?q=-25,-56' },
     ]) {
         const text = resumenParaRepartidor(pedido({ cliente: { nombre: 'Cliente', ...source } }));
-        assert.match(text, /Ubicación:\nhttps:\/\//);
+        assert.match(text, /Ubicación: https:\/\//);
         assert.equal((text.match(/https:\/\//g) || []).length, 1);
     }
     const noData = resumenParaRepartidor(pedido({ total: null, cliente: { mapa: 'https://maps.google.com.evil.invalid/', lat: null, lng: null } }));
     assert.match(noData, /Celular: No registrado/);
-    assert.match(noData, /Ubicación:\nNo registrada/);
+    assert.match(noData, /Ubicación: No registrada/);
     assert.match(noData, /A cobrar: consultar importe/);
     assert.doesNotMatch(noData, /evil\.invalid|q=0,0/);
-});
-
-test('payment method appears only when collected and registered; delivery cost never changes the total', () => {
-    assert.doesNotMatch(resumenParaRepartidor(pedido({ pago: 'transferencia' })), /Pago:/);
-    for (const [pago, label] of [['efectivo', 'Efectivo'], ['transferencia', 'Transferencia'], ['pos', 'POS']]) {
-        const text = resumenParaRepartidor(pedido({ pagado: true, pago }));
-        assert.ok(text.includes('Pago: ' + label));
-        assert.match(text, /A cobrar: 0 Gs — ya pagado/);
-        assert.match(text, /Delivery: 6\.000 Gs/);
-    }
-    assert.doesNotMatch(resumenParaRepartidor(pedido({ pagado: true, pago: null })), /Pago:/);
-    assert.doesNotMatch(resumenParaRepartidor(pedido({ pagado: true, pago: 'desconocido' })), /Pago:/);
-    assert.doesNotMatch(resumenParaRepartidor(pedido({ tipo: 'retiro', costoDelivery: 0 })), /Delivery:/);
-    assert.match(resumenParaRepartidor(pedido()), /A cobrar: 91\.000 Gs/);
 });
 
 test('only IA summary operation uses compact format; manual sharing and printed tickets stay unchanged', () => {
