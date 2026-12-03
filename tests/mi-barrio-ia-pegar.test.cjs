@@ -178,7 +178,7 @@ test('switching tabs, stale reads, logout, clear and simultaneous clicks block w
     assert.equal(f.calls.length, 0);
 });
 
-test('button preserves Copy, rejects untrusted clicks and uses recipient confirmation channel for summaries', async () => {
+test('button permits every IA text without a prior read or channel, pasting directly into the open chat', async () => {
     const nodes = new Map();
     const f = { requests: [] };
     const node = id => ({ id, handlers: {}, disabled: false, hidden: false, value: '',
@@ -189,11 +189,13 @@ test('button preserves Copy, rejects untrusted clicks and uses recipient confirm
     nodes.get('mbia-status').dataset = {};
     nodes.get('mbia-reply').value = 'Respuesta editada 😊';
     const context = vm.createContext({ document: { getElementById: id => nodes.get(id), createElement: () => node('') },
+        solicitarCanalPegado: async () => 'fresh-channel', sync() {},
         chrome: { runtime: { sendMessage: async request => { f.requests.push(request); return { ok: true, message: 'Pegado, sin enviar' }; } } } });
     const source = adapter.slice(adapter.indexOf('    function syncPasteButton('), adapter.indexOf("    let lastStatus ="));
-    vm.runInContext("const isLab = true; let pasteChannel = 'channel', summaryPasteChannel = 'summary-channel', activeReadId = 7, pastePending = false;" + source + '\nsyncPasteButton()', context);
+    vm.runInContext("const isLab = true; let pasteChannel = null, summaryPasteChannel = null, activeReadId = null, pastePending = false, lastStatus = '';" + source + '\nsyncPasteButton()', context);
     const button = nodes.get('mbia-paste-whatsapp');
     assert.equal(button.textContent, 'Pegar en WhatsApp');
+    assert.equal(button.disabled, false, 'channel setup must not silently lock an otherwise copyable text');
     assert.equal(nodes.get('mbia-copy').className, 'mbia-btn');
     await button.handlers.click({ isTrusted: false });
     assert.equal(f.requests.length, 0);
@@ -205,18 +207,21 @@ test('button preserves Copy, rejects untrusted clicks and uses recipient confirm
     await button.handlers.click({ isTrusted: true });
     assert.equal(f.requests.length, 2);
     assert.equal(f.requests[1].summary, true);
-    assert.equal(f.requests[1].channel, 'summary-channel');
+    assert.equal(f.requests[1].channel, 'fresh-channel');
+    assert.equal(f.requests[0].summary, true, 'ordinary replies and summaries use the same open-chat route');
     nodes.get('mbia-reply').readOnly = false;
     nodes.get('mbia-clear').handlers.click();
+    assert.equal(button.disabled, false, 'lack of a reading is not a text-type restriction');
+    nodes.get('mbia-reply').value = '';
+    vm.runInContext('syncPasteButton()', context);
     assert.equal(button.disabled, true);
 });
 
-test('summary paste confirms the current recipient without requiring Leer chat and cancels without writing', async () => {
-    for (const accept of [false, true]) {
+test('all IA text pastes in the active chat without Leer chat, dialogs or automatic sending', async () => {
         const f = panelFixture();
         vm.runInContext("pasteContext = null; pasteChannel = null; summaryPasteChannel = 'summary-channel';", f.context);
         let inserted = 0;
-        f.context.window.confirm = text => { assert.match(text, /Delivery de prueba/); return accept; };
+        f.context.window.confirm = () => assert.fail('Pasting must not open a confirmation dialog');
         f.chrome.scripting.executeScript = async args => {
             if (args.files) return [];
             if (!args.args) return [{ result: { token: 'recipient-token', name: 'Delivery de prueba' } }];
@@ -225,7 +230,21 @@ test('summary paste confirms the current recipient without requiring Leer chat a
             return [{ result: { ok: true } }];
         };
         const result = await f.request({ summary: true, channel: 'summary-channel', readId: null });
-        assert.equal(inserted, accept ? 1 : 0);
-        assert.equal(!!result.ok, accept);
-    }
+        assert.equal(inserted, 1);
+        assert.equal(result.ok, true);
+});
+
+test('on-demand channel handshake works after a missed initial notification and cleans up its listener', async () => {
+    const listeners = new Set(), timers = new Set();
+    const parent = { postMessage(message) {
+        for (const fn of [...listeners]) fn({ source: parent, origin: 'chrome-extension://fixture',
+            data: { type: 'mbia-summary-paste-channel', channel: 'new-channel', requestId: message.requestId } });
+    } };
+    const context = vm.createContext({ extensionOrigin: 'chrome-extension://fixture', crypto: { randomUUID: () => 'request' },
+        window: { parent, addEventListener(_, fn) { listeners.add(fn); }, removeEventListener(_, fn) { listeners.delete(fn); },
+            setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); } } });
+    vm.runInContext(adapter.slice(adapter.indexOf('    function solicitarCanalPegado('), adapter.indexOf('    function syncPasteButton(')), context);
+    assert.equal(await vm.runInContext('solicitarCanalPegado()', context), 'new-channel');
+    assert.equal(listeners.size, 0);
+    assert.equal(timers.size, 0);
 });

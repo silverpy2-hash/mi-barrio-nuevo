@@ -19,7 +19,7 @@ La extensión naranja conserva la carpeta `mi-barrio-ia-lab/` para actualizarla 
 
 El pegado se bloquea si hay un borrador, cambió la pestaña/chat o no se puede verificar el chat leído. También puede pedir releer si WhatsApp retiró los mensajes usados para verificarlo. No usa APIs internas, cookies, almacenamiento ni lectura permanente. No modifica permisos; usa los ya existentes. Si WhatsApp no reconoce la inserción, revisá el borrador y usá Copiar respuesta: no reintenta automáticamente.
 
-Para respuestas al cliente se verifica el chat leído. Para **resúmenes**, abrí el chat del destinatario (por ejemplo, el delivery) y pulsá **Pegar en WhatsApp**: pedirá confirmar el nombre del chat antes de insertar el texto. No hace falta usar Leer chat para pegar un resumen. Si ya hay un borrador o no puede comprobar el chat, no pega nada.
+Para **cualquier respuesta o resumen**, abrí el chat destinatario y pulsá **Pegar en WhatsApp**. Pega directamente, sin confirmación ni lectura previa; vos lo enviás manualmente. No reemplaza un borrador existente. El tipo de respuesta no bloquea el botón y la conexión con la extensión se solicita al pulsarlo.
 
 El resumen de pedido devuelto por la IA queda compacto para delivery: número, cliente, productos, importe pendiente, celular y enlace Maps. Los tickets y **Compartir resumen** del TPV mantienen su formato completo. Los cambios del editor o resumen web requieren publicación del TPV; recargar la extensión sola no actualiza el TPV alojado.
 

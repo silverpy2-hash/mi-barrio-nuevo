@@ -295,6 +295,26 @@
     }
 
     const visible = node => node && !node.classList.contains('hidden');
+    function solicitarCanalPegado() {
+        return new Promise((resolve, reject) => {
+            const requestId = crypto.randomUUID();
+            const finish = (error, channel) => {
+                window.clearTimeout(timer);
+                window.removeEventListener('message', receive);
+                if (error) reject(new Error(error)); else resolve(channel);
+            };
+            const receive = event => {
+                if (event.source !== window.parent || event.origin !== extensionOrigin ||
+                    event.data?.type !== 'mbia-summary-paste-channel' || event.data.requestId !== requestId ||
+                    typeof event.data.channel !== 'string' || !event.data.channel) return;
+                finish(null, event.data.channel);
+            };
+            const timer = window.setTimeout(() => finish('La extensión no respondió. Recargala y volvé a intentar.'), 5000);
+            window.addEventListener('message', receive);
+            window.parent.postMessage({ type: 'mbia-request-paste-channel', requestId }, extensionOrigin);
+        });
+    }
+
     function syncPasteButton() {
         if (!isLab) return;
         const copy = document.getElementById('mbia-copy');
@@ -308,17 +328,22 @@
             button.type = 'button';
             button.className = copy.className;
             button.textContent = 'Pegar en WhatsApp';
-            button.title = 'Pega en el chat leído sin enviar ni reemplazar un borrador.';
+            button.title = 'Pega en el chat abierto, sin enviar ni reemplazar un borrador.';
             copy.insertAdjacentElement('afterend', button);
             button.addEventListener('click', async event => {
                 if (!event.isTrusted || button.disabled || pastePending) return;
-                const channel = reply.readOnly ? summaryPasteChannel : pasteChannel;
-                if (!channel || box.hidden || copy.disabled || !reply.value.trim()) return;
+                if (box.hidden || copy.disabled || !reply.value.trim()) return;
+                const text = reply.value;
                 pastePending = true;
                 button.disabled = true;
                 try {
+                    // Refresh the UI handshake on demand, never require a previous
+                    // chat read or distinguish summaries from other reply text.
+                    lastStatus = '';
+                    sync();
+                    const channel = await solicitarCanalPegado();
                     const result = await chrome.runtime.sendMessage({ type: 'mbia-paste-response', channel,
-                        summary: !!reply.readOnly, readId: activeReadId, text: reply.value });
+                        summary: true, text });
                     const status = document.getElementById('mbia-status');
                     if (status) {
                         status.textContent = result?.message || result?.error || 'No pude confirmar el pegado. Revisá el chat.';
@@ -332,7 +357,7 @@
             reply.addEventListener('input', syncPasteButton);
             document.getElementById('mbia-clear')?.addEventListener('click', () => { pasteChannel = null; syncPasteButton(); });
         }
-        const disabled = pastePending || !(reply.readOnly ? summaryPasteChannel : pasteChannel) || box.hidden || copy.disabled || !reply.value.trim();
+        const disabled = pastePending || box.hidden || copy.disabled || !reply.value.trim();
         if (button.disabled !== !!disabled) button.disabled = !!disabled;
     }
     let lastStatus = '';

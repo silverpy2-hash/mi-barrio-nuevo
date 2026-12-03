@@ -30,6 +30,12 @@ function isReadyStatus(value) {
 
 window.addEventListener('message', event => {
     if (event.origin !== APP_ORIGIN || event.source !== frame.contentWindow) return;
+    if (event.data?.type === 'mbia-request-paste-channel' && typeof event.data.requestId === 'string') {
+        summaryPasteChannel ||= crypto.randomUUID();
+        frame.contentWindow.postMessage({ type: 'mbia-summary-paste-channel', channel: summaryPasteChannel,
+            requestId: event.data.requestId }, APP_ORIGIN);
+        return;
+    }
     if (event.data?.type === 'mbia-lab-chat-result') {
         if (event.data.readId !== readVersion) return;
         if (event.data.error) { pasteContext = null; pasteChannel = null; }
@@ -250,7 +256,7 @@ async function pasteResponse(message) {
 
 async function pasteSummary(message) {
     if (pasteBusy || !frameReady || message.channel !== summaryPasteChannel) return { error: 'El asistente cambió. Volvé a abrirlo.' };
-    if (typeof message.text !== 'string' || !message.text.trim() || message.text.length > 12000) return { error: 'El resumen está vacío o es demasiado largo.' };
+    if (typeof message.text !== 'string' || !message.text.trim() || message.text.length > 12000) return { error: 'El texto está vacío o es demasiado largo.' };
     pasteBusy = true;
     try {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -261,14 +267,13 @@ async function pasteSummary(message) {
         const captures = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => window.MBIAWhatsAppComposer.capture() });
         const binding = captures[0]?.result;
         if (!binding?.token || !binding.name) return { error: binding?.error || 'No pude verificar al destinatario. Usá Copiar.' };
-        if (!window.confirm(`¿Pegar el resumen en el chat de «${binding.name}»?\n\nNo se enviará ni reemplazará un borrador.`)) return { message: 'Pegado cancelado. No se escribió nada.' };
         await requireActiveWhatsApp(tab.id);
         if (!frameReady || message.channel !== summaryPasteChannel) return { error: 'El asistente cambió; no se pegó nada.' };
         const results = await chrome.scripting.executeScript({ target: { tabId: tab.id },
             func: (token, text) => window.MBIAWhatsAppComposer?.paste(token, text) || { error: 'El chat se recargó. No se pegó nada.' },
             args: [binding.token, message.text] });
         return results[0]?.result || { error: 'Revisá el chat antes de intentar pegar otra vez.' };
-    } catch { return { error: 'No pude pegar el resumen. Usá Copiar; no se envió nada.' }; }
+    } catch { return { error: 'No pude pegar el texto. Usá Copiar; no se envió nada.' }; }
     finally { pasteBusy = false; }
 }
 
