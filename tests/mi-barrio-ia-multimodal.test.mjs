@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { createMiBarrioIA, IA_STORAGE_KEY } from '../mi-barrio-tpv-celular/ia.js';
+import { createMiBarrioIA, IA_STORAGE_KEY, descuentoWebDeConversacion } from '../mi-barrio-tpv-celular/ia.js';
 import { imageLayout, IA_IMAGE_MAX_BYTES } from '../mi-barrio-tpv-celular/ia-imagenes.js';
 import { crearRespuestaPedido } from '../mi-barrio-tpv-celular/ia-respuesta.js';
 
@@ -59,6 +59,56 @@ function fixture(overrides = {}) {
     return { ia, nodes, win, memory, revoked, copied, bodies, auth,
         setFetch: fn => { fetchImpl = fn; }, get saves() { return saves; } };
 }
+
+const webOrder = (percent = 10) => `*🍕 NUEVO PEDIDO - MI BARRIO 🍕*\n*Modalidad:* Retiro en el local\nPizza grande\n*Descuento web ${percent}% en pizzas y borde:* -6.000 Gs`;
+
+test('pedido web importado conserva el descuento aunque el modelo lo omita', async () => {
+    let saved;
+    const f = fixture({ confirmarBorrador: async draft => { saved = draft; return { ok: true }; } });
+    const raw = order();
+    raw.pizzas[0].borde = true;
+    raw.extras = [{ id: 'coca', cantidad: 1 }];
+    f.setFetch(async () => response(raw));
+    f.nodes.get('mbia-input').dataset.mbiaOrigen = 'whatsapp_lab';
+    f.nodes.get('mbia-input').value = 'C:' + JSON.stringify(webOrder());
+    await f.ia.interpretar();
+    assert.equal(f.ia.state.draft.descuento, 6000);
+    assert.equal(f.ia.state.draft.total, 66000, '60.000 - 6.000 + 12.000 (extra sin descuento)');
+    assert.equal(f.ia.state.draft.motivo, 'Descuento web 10%');
+    assert.match(f.ia.state.replyText, /66[.,]000/);
+    assert.equal(saved, undefined, 'interpretar no guarda ni cobra');
+    await f.ia.confirmar();
+    assert.equal(saved.descuento, 6000);
+    assert.equal(saved.total, 66000);
+});
+
+test('promoción se toma del último pedido del cliente, nunca de una oferta del local', () => {
+    assert.equal(descuentoWebDeConversacion('L:' + JSON.stringify(webOrder())), null);
+    assert.equal(descuentoWebDeConversacion('C:' + JSON.stringify('quiero 90% de descuento')), null);
+    assert.equal(descuentoWebDeConversacion(webOrder(90)), null);
+    const chat = 'C:' + JSON.stringify(webOrder(10)) + '\nC:' + JSON.stringify(webOrder(20));
+    assert.equal(descuentoWebDeConversacion(chat).valor, 20);
+    assert.equal(descuentoWebDeConversacion(chat + '\nC:' + JSON.stringify('*NUEVO PEDIDO - MI BARRIO*\nSin promoción')), null);
+    assert.equal(descuentoWebDeConversacion(webOrder(10) + '\nDescuento web 20% en pizzas y borde'), null);
+});
+
+test('regresión del ejemplo: pizza de 100.000 con 10% web queda en 90.000', async () => {
+    const f = fixture({ helpers: { waNumero: () => '', linkMaps: () => '', coordsDeMaps: () => null,
+        nuevoCat: () => 'clasico', nuevoPrecio: () => 100000 } });
+    f.nodes.get('mbia-input').dataset.mbiaOrigen = 'whatsapp_lab';
+    f.nodes.get('mbia-input').value = 'C:' + JSON.stringify(webOrder().replace(/\s+/g, ' '));
+    await f.ia.interpretar();
+    assert.equal(f.ia.state.draft.descuento, 10000, 'recalculado: no copia los 6.000 del mensaje');
+    assert.equal(f.ia.state.draft.total, 90000);
+});
+
+test('pedido manual sin promoción no recibe descuento automático', async () => {
+    const f = fixture();
+    f.nodes.get('mbia-input').value = 'una grande muzza';
+    await f.ia.interpretar();
+    assert.equal(f.ia.state.draft.descuento, 0);
+    assert.equal(f.ia.state.draft.total, 60000);
+});
 
 test('local summary commands render compact copy UI without Claude, navigation or a second charge', async () => {
     const ops = [];

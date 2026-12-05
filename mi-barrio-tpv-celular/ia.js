@@ -271,6 +271,26 @@ function rawFromDraft(draft, paraProveedor = false) {
     return raw;
 }
 
+// Recupera la promoción del último pedido web del cliente, no de ofertas del local.
+// El porcentaje es semántico: el importe siempre se recalcula con el menú del TPV.
+export function descuentoWebDeConversacion(message) {
+    const source = String(message || '');
+    const lines = source.split('\n');
+    const tagged = lines.some(line => /^[CL]:/.test(line));
+    const clients = tagged ? lines.filter(line => line.startsWith('C:')).flatMap(line => {
+        try { const value = JSON.parse(line.slice(2)); return typeof value === 'string' ? [value] : []; }
+        catch { return []; }
+    }) : [source];
+    const order = clients.filter(text => /NUEVO PEDIDO\s*-\s*MI BARRIO/i.test(text)).at(-1);
+    if (!order) return null;
+    const latest = order.slice(order.toUpperCase().lastIndexOf('NUEVO PEDIDO'));
+    const matches = [...latest.matchAll(/descuento\s+web\s+(\d+)\s*%\s+en\s+pizzas\s+y\s+borde/gi)];
+    if (!matches.length) return null;
+    const values = [...new Set(matches.map(match => Number(match[1])))];
+    if (values.length !== 1 || ![10, 15, 20, 25].includes(values[0])) return null;
+    return { tipo: 'porcentaje', valor: values[0], motivo: 'Descuento web ' + values[0] + '%' };
+}
+
 // Turns the model's semantic draft into a validated, priced draft using the
 // SAME live menu and the SAME TPV helpers. It never trusts model prices.
 export async function prepararBorrador({ raw, menu, tramos, mesas, clientes, helpers }) {
@@ -986,6 +1006,8 @@ export function createMiBarrioIA(context = {}) {
                 renderPreview();
                 return;
             }
+            const descuentoWeb = descuentoWebDeConversacion(message);
+            if (descuentoWeb && raw?.accion === 'pedido') raw.descuento = descuentoWeb;
             const draft = await prepararBorrador({
                 raw,
                 menu: typeof context.menu === 'function' ? context.menu() : {},

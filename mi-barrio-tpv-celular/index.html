@@ -1470,7 +1470,7 @@
     <script type="module">
         import { resumenDesdeTicket, compartirTextoResumen, resumenParaRepartidor } from '../compartir-resumen.js';
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
-        import { initializeAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut, browserLocalPersistence, inMemoryPersistence } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+        import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
         import { getFirestore, collection, query, orderBy, limit, onSnapshot, doc, updateDoc, serverTimestamp, writeBatch, getDocs, addDoc, deleteDoc, where, setDoc, getDoc, getDocFromServer, runTransaction, increment, getCountFromServer, documentId, startAfter, getDocsFromServer } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
         import { commercialStore } from '../comercial/firebase.js';
         import { createDataMaintenance } from '../comercial/datos.js';
@@ -1487,16 +1487,11 @@
             appId: "1:495947210483:web:949ae24ccf15bd025a6186"
         };
 
-        const app = initializeApp(firebaseConfig);
-        // Sesión: en la pestaña normal se guarda en el navegador y se conserva entre
-        // recargas. Dentro de la extensión (iframe) se usa memoria: así no compite por
-        // el mismo registro de sesión ni puede dejar sin sesión al panel.
+        // La IA conserva su propia sesión entre aperturas, sin cambiar ni borrar
+        // la del panel. getAuth mantiene la persistencia local habitual de Firebase.
         const enIframe = window.top !== window.self;
-        const auth = initializeAuth(app, { persistence: enIframe ? inMemoryPersistence : browserLocalPersistence });
-        // Evita que Chrome borre los datos del sitio (y con ellos la sesión) por falta de uso.
-        if (!enIframe && navigator.storage && navigator.storage.persist) {
-            navigator.storage.persist().catch(() => {});
-        }
+        const app = enIframe ? initializeApp(firebaseConfig, 'mi-barrio-ia') : initializeApp(firebaseConfig);
+        const auth = getAuth(app);
         const db = getFirestore(app);
         // Push (preparado, desactivado por defecto): callables en us-central1 del mismo proyecto
         const functionsUS = getFunctions(app, 'us-central1');
