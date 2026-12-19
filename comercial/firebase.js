@@ -1,6 +1,6 @@
 // Small storage adapter; uses the TPV's existing authenticated Firebase instance.
 export function commercialStore(api, context) {
-    const { db, collection, doc, query, orderBy, documentId, startAfter, limit, getDocs, onSnapshot, runTransaction, serverTimestamp } = api;
+    const { db, collection, doc, query, where, orderBy, documentId, startAfter, limit, getDocs, getDocsFromServer, onSnapshot, runTransaction, serverTimestamp } = api;
     const M = window.MBComercial;
     const configRef = () => doc(db, 'config', 'comercial');
     const ledgerRef = id => doc(db, 'comercial_pedidos', id);
@@ -24,14 +24,17 @@ export function commercialStore(api, context) {
             }
             const raw = { ...p.data(), id }, previous = old.exists() ? old.data() : null;
             if (meta && (!Number.isSafeInteger(meta.reembolso) || meta.reembolso < 0 || meta.reembolso > M.money(raw.total)
-                || meta.reembolso > 0 && (raw.estado !== 'cancelado' || raw.pagado !== true))) throw Error('Los reembolsos se registran solo en pedidos cancelados realmente cobrados.');
+                || meta.reembolso > 0 && (raw.estado !== 'cancelado' || raw.pagado !== true
+                    || !['efectivo', 'transferencia', 'pos'].includes(meta.medioReembolso)))) throw Error('Los reembolsos requieren un pedido cancelado cobrado y un medio válido.');
             if (raw.estado === 'archivado') throw Error('Pedido antiguo archivado: no se reconstruyen costos faltantes con valores actuales.');
             const cfg = c.exists() ? c.data() : M.defaults();
             const menuData = menu.exists() ? menu.data() : context.menu();
             const snap = previous?.firma === M.signature(raw)
                 ? previous.fechaPendiente ? M.view(raw, previous, cfg, menuData) : M.copy(previous)
                 : M.freeze(raw, cfg, menuData, Date.now(), previous);
-            if (meta) snap.meta = { ...snap.meta, ...meta, reembolsadoMs: meta.reembolso !== (snap.meta?.reembolso || 0) ? Date.now() : snap.meta?.reembolsadoMs || null };
+            if (meta) snap.meta = { ...snap.meta, ...meta,
+                ...(raw.estado === 'cancelado' && raw.pagado === true ? { devolucionConfirmada: true } : {}),
+                reembolsadoMs: meta.reembolso !== (snap.meta?.reembolso || 0) || meta.medioReembolso !== snap.meta?.medioReembolso ? Date.now() : snap.meta?.reembolsadoMs || null };
             if (!previous || previous.firma !== snap.firma || previous.fechaPendiente || meta) { byteGuard(snap); tx.set(ledgerRef(id), snap); }
             return snap;
         });
@@ -46,6 +49,34 @@ export function commercialStore(api, context) {
             return { rows: snap.docs.map(s => ({ ...s.data(), id: s.id })), cursor: snap.docs.at(-1) || cursor, more: snap.size === 500 };
         },
         capture, meta: capture,
+        async cancelOrder(id, { expectedOrder, refund = 0, refundMethod = null, expectedRefund = 0, expectedRefundMethod = null }) {
+            admin();
+            return runTransaction(db, async tx => {
+                const [p, old, config, menu] = await Promise.all([
+                    tx.get(doc(db, 'pedidos', id)), tx.get(ledgerRef(id)), tx.get(configRef()), tx.get(doc(db, 'config', 'menu'))
+                ]);
+                if (!p.exists() || p.data().cierreId || !['nuevo', 'preparacion', 'en_camino', 'entregado', 'cancelado'].includes(p.data().estado)
+                    || old.exists() && old.data().cierreId) throw Error('El pedido ya no está abierto.');
+                const raw = { ...p.data(), id }, previous = old.exists() ? old.data() : null;
+                if (!expectedOrder || raw.estado !== expectedOrder.estado || raw.total !== expectedOrder.total
+                    || (raw.pagado === true) !== (expectedOrder.pagado === true) || (raw.pago || null) !== (expectedOrder.pago || null)
+                    || (previous?.meta?.reembolso || 0) !== expectedRefund || (previous?.meta?.medioReembolso || null) !== expectedRefundMethod) {
+                    throw Error('El pedido o su devolución cambió en otra terminal. Actualizá antes de confirmar.');
+                }
+                if (!Number.isSafeInteger(refund) || refund < 0 || refund > M.money(raw.total)
+                    || refund > 0 && (raw.pagado !== true || !['efectivo', 'transferencia', 'pos'].includes(refundMethod))) {
+                    throw Error('Devolución inválida: revisá el importe cobrado y el medio real de devolución.');
+                }
+                const record = M.view({ ...raw, estado: 'cancelado' }, previous, config.exists() ? config.data() : M.defaults(), menu.exists() ? menu.data() : context.menu());
+                record.meta = { ...record.meta, reembolso: refund, medioReembolso: refundMethod, devolucionConfirmada: true,
+                    reembolsadoMs: refund !== (previous?.meta?.reembolso || 0) || refundMethod !== (previous?.meta?.medioReembolso || null)
+                        ? Date.now() : previous?.meta?.reembolsadoMs || null };
+                byteGuard(record);
+                tx.update(p.ref, { estado: 'cancelado', estadoActualizado: serverTimestamp() });
+                tx.set(ledgerRef(id), record);
+                return record;
+            });
+        },
         async prepareNew(tx, id, data) {
             const [c, menu] = await Promise.all([tx.get(configRef()), tx.get(doc(db, 'config', 'menu'))]);
             return { ...M.freeze({ ...data, id, creado: Date.now() }, c.exists() ? c.data() : M.defaults(), menu.exists() ? menu.data() : context.menu()), fechaPendiente: true };
@@ -115,12 +146,22 @@ export function commercialStore(api, context) {
                 return { ...movement, id: ref.id, creado: time, gasto: expense ? { ...expense, id: expenseRef.id, creado: time } : null };
             });
         },
-        async close({ ids, expenseIds, counted, opening, expectedOrders, certified = false }) {
+        async close({ ids, expenseIds, counted, opening, expectedOrders, expectedCash, certified = false }) {
             admin();
             if (new Set(ids).size !== ids.length || new Set(expenseIds).size !== expenseIds.length) throw Error('El cierre contiene operaciones duplicadas.');
             if (!Number.isSafeInteger(opening) || opening < 0 || counted !== null && (!Number.isSafeInteger(counted) || counted < 0)) throw Error('Arqueo o fondo inválido.');
             if (!ids.length && !expenseIds.length) throw Error('No hay operaciones para cerrar.');
             if (ids.length * 2 + expenseIds.length + 2 > 440) throw Error('Demasiados pedidos para un cierre seguro (máximo aproximado: 200).');
+            // Refuse an incomplete screen/cache. New documents created AFTER these queries
+            // still require all terminals to pause operations while the till is closing.
+            const [liveOrders, liveExpenses] = await Promise.all([
+                getDocsFromServer(query(collection(db, 'pedidos'), where('estado', 'in', ['nuevo', 'preparacion', 'en_camino', 'entregado', 'cancelado']))),
+                getDocsFromServer(query(collection(db, 'gastos'), where('cierreId', '==', null)))
+            ]);
+            const eligible = liveOrders.docs.filter(s => !s.data().cierreId && (s.data().estado === 'cancelado' || s.data().estado === 'entregado' && s.data().pagado === true));
+            const sameIds = (actual, shown) => actual.length === shown.length && actual.every(s => shown.includes(s.id));
+            if (!sameIds(eligible, ids) || !sameIds(liveExpenses.docs, expenseIds)) throw Error('Hay pedidos o gastos nuevos o pendientes de sincronizar. Actualizá Caja y volvé a contar antes de cerrar.');
+            const pendingIds = liveOrders.docs.filter(s => !ids.includes(s.id)).map(s => s.id);
             const ref = doc(collection(db, 'cierres')), counterRef = doc(db, 'config', 'contador');
             const now = Date.now();
             return runTransaction(db, async tx => {
@@ -129,8 +170,13 @@ export function commercialStore(api, context) {
                     tx.get(counterRef), tx.get(configRef()), tx.get(doc(db, 'config', 'menu')),
                     ...ids.map(id => tx.get(doc(db, 'pedidos', id))),
                     ...ids.map(id => tx.get(ledgerRef(id))),
-                    ...expenseIds.map(id => tx.get(doc(db, 'gastos', id)))
+                    ...expenseIds.map(id => tx.get(doc(db, 'gastos', id))),
+                    ...pendingIds.map(id => tx.get(doc(db, 'pedidos', id)))
                 ]);
+                const pending = docs.slice(ids.length * 2 + expenseIds.length);
+                if (pending.some(s => s.exists() && !s.data().cierreId && (s.data().pagado === true || s.data().estado === 'cancelado'))) {
+                    throw Error('Hay pedidos cobrados o cancelados fuera de este cierre. Actualizá Caja y completá los pedidos en curso.');
+                }
                 const cfg = config.exists() ? config.data() : M.defaults(), menuData = menu.exists() ? menu.data() : context.menu();
                 const fund = M.money(counter.exists() ? counter.data().fondo : 0);
                 if (fund !== opening) throw Error('El fondo cambió en otra terminal. Revisá la caja.');
@@ -152,17 +198,23 @@ export function commercialStore(api, context) {
                 const records = sources.map((p, i) => {
                     const old = saved[i].exists() ? saved[i].data() : null;
                     if (old?.cierreId) throw Error('Pedido ya contabilizado en otro cierre.');
+                    if (p.estado === 'cancelado' && p.pagado === true && old?.meta?.devolucionConfirmada !== true) throw Error('Revisá la devolución de los pedidos cancelados cobrados desde Cancelados → Devolución (0 si no devolviste dinero).');
                     const record = M.view(p, old, cfg, menuData);
+                    const refund = record.meta?.reembolso || 0;
+                    if (!Number.isSafeInteger(refund) || refund < 0 || refund > p.total || refund > 0 && (p.estado !== 'cancelado' || p.pagado !== true
+                        || !['efectivo', 'transferencia', 'pos'].includes(record.meta.medioReembolso))) throw Error('Devolución inválida: revisá el pedido cancelado antes de cerrar.');
                     record.cierreId = ref.id; record.cerradoMs = now; record.gastosCertificados = certified;
                     return record;
                 });
-                const expenses = docs.slice(ids.length * 2).map((s, i) => {
+                const expenses = docs.slice(ids.length * 2, ids.length * 2 + expenseIds.length).map((s, i) => {
                     if (!s.exists() || s.data().cierreId) throw Error('Un gasto fue borrado o ya está cerrado.');
                     const loss = s.data().clase === 'merma' && s.data().medio === 'no-monetario' && s.data().movimientoId;
                     if (!Number.isSafeInteger(s.data().monto) || s.data().monto < 0 || !loss && s.data().monto === 0) throw Error('Gasto con importe inválido.');
+                    if (!loss && !['efectivo', 'transferencia', 'pos'].includes(s.data().medio)) throw Error('Completá el medio de pago de todos los gastos con Editar antes de cerrar.');
                     return { ...s.data(), id: expenseIds[i] };
                 });
                 const r = M.report(records, expenses, {}, cfg), cash = M.cash(records, expenses, fund);
+                if (expectedCash !== undefined && cash.esperado !== expectedCash) throw Error('El efectivo esperado cambió (gasto o devolución actualizados). Actualizá Caja y revisá el arqueo antes de cerrar.');
                 const nro = M.money(counter.exists() ? counter.data().cierres : 0) + 1;
                 const sizeGroups = {};
                 records.filter(M.sold).forEach(s => s.lineas.forEach(l => {

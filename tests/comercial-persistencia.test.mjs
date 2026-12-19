@@ -14,7 +14,14 @@ function store(initial = {}, authorized = true) {
     const docs = new Map(Object.entries(initial).map(([k, v]) => [k, structuredClone(v)])), versions = new Map(); let counter = 0;
     const api = { db: {}, collection: (_, path) => ({ path }),
         doc: (db, ...parts) => { const path = parts.length ? parts.join('/') : db.path + '/auto-' + ++counter; return { path, id: path.split('/').at(-1) }; },
-        serverTimestamp: () => now, query() {}, orderBy() {}, documentId() {}, startAfter() {}, limit() {}, getDocs() {}, onSnapshot() {},
+        serverTimestamp: () => now, query: (ref, ...constraints) => ({ ...ref, constraints }),
+        where: (field, op, value) => ({ field, op, value }),
+        async getDocsFromServer(q) {
+            return { docs: [...docs].filter(([path, value]) => path.startsWith(q.path + '/') && q.constraints.every(c =>
+                c.op === 'in' ? c.value.includes(value[c.field]) : Object.hasOwn(value, c.field) && value[c.field] === c.value
+            )).map(([path, value]) => ({ id: path.split('/').at(-1), data: () => structuredClone(value) })) };
+        },
+        orderBy() {}, documentId() {}, startAfter() {}, limit() {}, getDocs() {}, onSnapshot() {},
         runTransaction: async (_, callback) => {
             for (let attempt = 0; attempt < 5; attempt++) {
                 const reads = new Map(), writes = []; let writing = false;
@@ -63,14 +70,14 @@ test('close regression: missing versus explicit unpaid optional fields do not bl
     const result = await adapter.close({ ...closeArgs(), expectedOrders: [shown] });
     assert.equal(result.close.total, 0); assert.equal(result.close.cantidadCancelados, 1);
 });
-test('close regression: pending recipes, costs and expense classification permit closing but never confirm net profit', async () => {
-    const data = initial(); data['gastos/g1'] = { monto: 5000, concepto: 'Gasto antiguo', cierreId: null, creado: now };
+test('close regression: pending recipes, costs and expense class permit closing when the payment method is known', async () => {
+    const data = initial(); data['gastos/g1'] = { monto: 5000, concepto: 'Gasto antiguo', medio: 'efectivo', cierreId: null, creado: now };
     const { adapter, docs } = store(data);
     const result = await adapter.close({ ...closeArgs(), expenseIds: ['g1'] });
     assert.equal(result.close.finanzas.gananciaNeta, null);
     assert.equal(result.close.finanzas.gastosCompletos, false);
     assert.equal(result.close.gastos[0].clase, 'sin-clasificar');
-    assert.equal(result.close.gastos[0].medio, 'sin-definir');
+    assert.equal(result.close.gastos[0].medio, 'efectivo');
     assert.equal(docs.get('gastos/g1').cierreId, result.id);
 });
 test('close regression: the certification checkbox and mandatory certification argument are absent in both TPVs', () => {
@@ -114,6 +121,113 @@ test('expenses close exactly once and transfers leave drawer intact', async () =
     const { adapter, docs } = store(data); const result = await adapter.close({ ...closeArgs(), expenseIds: ['g1'] });
     assert.equal(result.close.totalGastos, 5000); assert.equal(result.close.efectivoEsperado, 40000);
     assert.equal(docs.get('gastos/g1').cierreId, result.id);
+});
+test('cancellation and actual refund are atomic; cash reflects full, partial, absent and non-cash refunds', async () => {
+    for (const [paid, payment, refund, method, expected] of [
+        [true, 'efectivo', 30000, 'efectivo', 10000],
+        [true, 'efectivo', 10000, 'efectivo', 30000],
+        [true, 'efectivo', 0, null, 40000],
+        [true, 'efectivo', 30000, 'transferencia', 40000],
+        [true, 'transferencia', 30000, 'efectivo', -20000],
+        [false, 'efectivo', 0, null, 10000]
+    ]) {
+        const data = initial(); data['pedidos/p1'] = order('p1', { pagado: paid, pago: payment });
+        const { adapter, docs } = store(data);
+        const record = await adapter.cancelOrder('p1', { expectedOrder: data['pedidos/p1'], refund, refundMethod: method });
+        assert.equal(docs.get('pedidos/p1').estado, 'cancelado');
+        assert.equal(docs.get('pedidos/p1').pagado, paid, 'keep the collection trail');
+        assert.equal(docs.get('comercial_pedidos/p1').meta.reembolso, refund);
+        assert.equal(record.meta.devolucionConfirmada, true);
+        const result = await adapter.close({ ...closeArgs(), expectedOrders: [docs.get('pedidos/p1')], expectedCash: expected });
+        assert.equal(result.close.total, 0);
+        assert.equal(result.close.efectivoEsperado, expected);
+        assert.equal(result.close.finanzas.reembolsos, refund);
+    }
+});
+test('an old paid cancellation must be reviewed before closing; confirming zero retains the cash', async () => {
+    const data = initial(); data['pedidos/p1'].estado = 'cancelado';
+    const { adapter, docs } = store(data), args = { ...closeArgs(), expectedOrders: [data['pedidos/p1']] };
+    const before = JSON.stringify([...docs]);
+    await assert.rejects(adapter.close(args), /Revisá la devolución/);
+    assert.equal(JSON.stringify([...docs]), before);
+    await adapter.cancelOrder('p1', { expectedOrder: data['pedidos/p1'], refund: 0 });
+    const result = await adapter.close(args);
+    assert.equal(result.close.efectivoEsperado, 40000);
+});
+test('revising a cancellation uses the total refund, never adds the same refund twice', async () => {
+    const { adapter, docs } = store(initial());
+    await adapter.cancelOrder('p1', { expectedOrder: order(), refund: 10000, refundMethod: 'efectivo' });
+    const cancelled = docs.get('pedidos/p1');
+    for (let i = 0; i < 2; i++) {
+        const saved = await adapter.cancelOrder('p1', { expectedOrder: cancelled, refund: 10000, refundMethod: 'efectivo', expectedRefund: 10000, expectedRefundMethod: 'efectivo' });
+        assert.equal(saved.meta.reembolso, 10000);
+    }
+    const result = await adapter.close({ ...closeArgs(), expectedOrders: [cancelled], expectedCash: 30000 });
+    assert.equal(result.close.efectivoEsperado, 30000);
+});
+test('invalid or stale cancellations never change either the order or economic record', async () => {
+    for (const change of [
+        { refund: -1 }, { refund: 30001 }, { refund: 1.5 }, { refund: NaN },
+        { refundMethod: 'otro' }, { expectedOrder: order('p1', { total: 1 }) },
+        { expectedOrder: order('p1', { pagado: false }) }, { expectedRefund: 1000 }
+    ]) {
+        const { adapter, docs } = store(initial()), before = JSON.stringify([...docs]);
+        await assert.rejects(adapter.cancelOrder('p1', { expectedOrder: order(), refund: 30000, refundMethod: 'efectivo', ...change }));
+        assert.equal(JSON.stringify([...docs]), before);
+    }
+    const { adapter, docs } = store(initial());
+    await adapter.cancelOrder('p1', { expectedOrder: order(), refund: 10000, refundMethod: 'efectivo' });
+    const before = JSON.stringify([...docs]);
+    await assert.rejects(adapter.cancelOrder('p1', { expectedOrder: docs.get('pedidos/p1'), refund: 0 }), /otra terminal/);
+    assert.equal(JSON.stringify([...docs]), before);
+    const unpaid = store({ 'pedidos/p1': order('p1', { pagado: false }) });
+    await assert.rejects(unpaid.adapter.cancelOrder('p1', { expectedOrder: order('p1', { pagado: false }), refund: 1, refundMethod: 'efectivo' }), /Devolución inválida/);
+    const closed = store({ 'pedidos/p1': order('p1', { estado: 'archivado', cierreId: 'old' }) });
+    await assert.rejects(closed.adapter.cancelOrder('p1', { expectedOrder: order() }), /ya no está abierto/);
+    await assert.rejects(store(initial(), false).adapter.cancelOrder('p1', { expectedOrder: order() }), /administrativo/);
+});
+test('unknown expense methods block closing without archiving the expense or losing the fund', async () => {
+    for (const medio of [undefined, 'sin-definir', 'no-monetario', 'otro']) {
+        const data = initial(); data['gastos/g1'] = { monto: 5000, concepto: 'Gasto', cierreId: null, creado: now, ...(medio ? { medio } : {}) };
+        const { adapter, docs } = store(data), before = JSON.stringify([...docs]);
+        await assert.rejects(adapter.close({ ...closeArgs(), expenseIds: ['g1'] }), /medio de pago/);
+        assert.equal(JSON.stringify([...docs]), before);
+    }
+});
+test('server preflight rejects orders or expenses missing from the visible till', async () => {
+    for (const extra of [
+        { 'pedidos/p2': order('p2') },
+        { 'pedidos/p2': order('p2', { estado: 'cancelado', pagado: false }) },
+        { 'gastos/g2': { monto: 5000, medio: 'efectivo', cierreId: null, creado: now } }
+    ]) {
+        const { adapter, docs } = store({ ...initial(), ...extra }), before = JSON.stringify([...docs]);
+        await assert.rejects(adapter.close(closeArgs()), /sincronizar/);
+        assert.equal(JSON.stringify([...docs]), before);
+    }
+});
+test('unpaid orders stay open; an advance or a collection between preflight and transaction prevents closing', async () => {
+    const data = { ...initial(), 'pedidos/p2': order('p2', { estado: 'en_camino', pagado: false }) };
+    const first = store(data);
+    await first.adapter.close(closeArgs());
+    assert.equal(first.docs.get('pedidos/p2').estado, 'en_camino');
+    assert.equal(first.docs.get('pedidos/p2').cierreId, undefined);
+    for (const mutate of [p => p.pagado = true, p => p.estado = 'cancelado']) {
+        const { adapter, api, docs } = store(data), transaction = api.runTransaction;
+        api.runTransaction = async (...args) => { mutate(docs.get('pedidos/p2')); return transaction(...args); };
+        const injected = commercialStore(api, { admin: () => true, uid: () => 'admin', email: () => 'admin@example.test', menu: () => ({}) });
+        await assert.rejects(injected.close(closeArgs()), /fuera de este cierre/);
+        assert.equal(docs.get('config/contador').fondo, 10000);
+        assert.equal(docs.get('pedidos/p1').estado, 'entregado');
+    }
+});
+test('fresh expense and refund amounts must match the expected cash reviewed on screen', async () => {
+    const data = initial(); data['gastos/g1'] = { monto: 6000, medio: 'efectivo', cierreId: null, creado: now };
+    const { adapter, docs } = store(data), before = JSON.stringify([...docs]);
+    await assert.rejects(adapter.close({ ...closeArgs(), expenseIds: ['g1'], expectedCash: 35000 }), /efectivo esperado cambió/);
+    assert.equal(JSON.stringify([...docs]), before);
+    const env = store(initial());
+    await env.adapter.cancelOrder('p1', { expectedOrder: order(), refund: 30000, refundMethod: 'efectivo' });
+    await assert.rejects(env.adapter.close({ ...closeArgs(), expectedOrders: [env.docs.get('pedidos/p1')], expectedCash: 40000 }), /efectivo esperado cambió/);
 });
 test('configuration version CAS prevents overwriting changes from another terminal', async () => {
     const { adapter, docs } = store(); const c = M.defaults(); const saved = await adapter.saveConfig(c, '');
@@ -180,6 +294,80 @@ test('a waiter append cannot target a different table or a paid order', async ()
     }
 });
 for (const path of ['panel_nuevo.html', 'mi-barrio-tpv-celular/index.html']) {
+    test(path + ': payment selection reads live state and cannot alter a paid, cancelled or closed order', async () => {
+        const html = readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+        const start = html.indexOf('async function cambiarPago(');
+        const code = html.slice(start, html.indexOf("$('filtros').addEventListener", start));
+        for (const change of [{ pagado: true }, { pagado: false, estado: 'cancelado' }, { pagado: false, cierreId: 'old' }, { pagado: false }]) {
+            const { api, docs } = store({ 'pedidos/p1': order('p1', change) }), errors = [];
+            const context = vm.createContext({ ...api, esDelivery: false, esCamarero: false, mostrarError: e => errors.push(e) });
+            vm.runInContext(code, context);
+            await context.cambiarPago('p1', 'transferencia');
+            assert.equal(docs.get('pedidos/p1').pago, errors.length ? 'efectivo' : 'transferencia');
+            assert.equal(errors.length, change.pagado || change.estado || change.cierreId ? 1 : 0);
+        }
+        for (const [change, errorsExpected] of [[{ pago: null }, 0], [{ pago: null, estado: 'cancelado' }, 0], [{ pago: 'efectivo' }, 1], [{ pago: null, cierreId: 'old' }, 1], [{ pago: null, pagado: false }, 1]]) {
+            const { api, docs } = store({ 'pedidos/p1': order('p1', change) }), errors = [];
+            const context = vm.createContext({ ...api, esDelivery: false, esCamarero: false, PAGOS: { efectivo: {}, transferencia: {}, pos: {} }, mostrarError: e => errors.push(e) });
+            vm.runInContext(code, context);
+            await context.cambiarPago('p1', 'transferencia', true);
+            assert.equal(errors.length, errorsExpected);
+            assert.equal(docs.get('pedidos/p1').pago, errorsExpected ? change.pago : 'transferencia');
+            assert.equal(docs.get('pedidos/p1').pagado, change.pagado !== false);
+        }
+    });
+    test(path + ': cancellation UI saves the confirmed actual refund and aborts on invalid or dismissed prompts', async () => {
+        const html = readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+        const start = html.indexOf('let cancelacionGuardando = false;');
+        const code = html.slice(start, html.indexOf('async function cambiarPago', start));
+        for (const [answers, confirmed, expectedRefund] of [
+            [['30000', 'efectivo'], true, 30000], [['0'], true, 0], [['10000', 'transferencia'], true, 10000],
+            [[null], true, null], [[''], true, null], [['30001'], true, null], [['-1'], true, null],
+            [['1.5'], true, null], [['30000', null], true, null], [['30000', 'otro'], true, null], [['0'], false, null]
+        ]) {
+            const { adapter, docs } = store(initial()), cached = [];
+            const queue = [...answers];
+            const context = vm.createContext({ esDelivery: false, esCamarero: false, comercialDB: adapter,
+                comercial: { saved: () => null, cacheSaved: s => cached.push(s) },
+                prompt: () => queue.shift(), confirm: () => confirmed, gs: n => String(n),
+                refrescarCaja() {}, mostrarToast() {}, mostrarError() {} });
+            vm.runInContext(code, context);
+            await context.gestionarCancelacion(order());
+            assert.equal(docs.get('pedidos/p1').estado, expectedRefund === null ? 'entregado' : 'cancelado');
+            assert.equal(cached.length, expectedRefund === null ? 0 : 1);
+            if (cached.length) assert.equal(cached[0].meta.reembolso, expectedRefund);
+        }
+        assert.match(html, /data-accion="devolucion"/);
+        assert.match(html, /expectedCash: r\.caja\.esperado/);
+        assert.doesNotMatch(html, /deja de sumar en la caja/);
+        const listener = html.slice(html.indexOf('function escucharPedidos()'), html.indexOf('cancelarEscucha = onSnapshot', html.indexOf('function escucharPedidos()')));
+        assert.doesNotMatch(listener.split(': query(')[1], /limit\(300\)/);
+    });
+    test(path + ': till marks legacy paid cancellations provisional, then reconciles the recorded refund without including closed orders', () => {
+        const html = readFileSync(new URL('../' + path, import.meta.url), 'utf8'), saved = new Map();
+        const p = order('p1', { estado: 'cancelado' });
+        const context = vm.createContext({ window: { MBComercial: M }, MENU: {}, fondo: 10000, gastos: [],
+            pedidos: [p, order('closed', { cierreId: 'old' }), order('unpaid', { estado: 'cancelado', pagado: false })],
+            estadoDe: p => p.estado, creadoMs: p => p.creado, ACTIVOS: ['nuevo', 'preparacion', 'en_camino'],
+            PAGOS: { efectivo: {}, transferencia: {}, pos: {} }, comercial: { saved: id => saved.get(id), config: () => M.defaults() },
+            esc: String, gs: String, contadoTmp: '10000', efectivoEsperado: r => r.caja.esperado });
+        let start = html.indexOf('function resumenActual()');
+        vm.runInContext(html.slice(start, html.indexOf('function bloqueResumen', start)), context);
+        start = html.indexOf('function textoDif(');
+        vm.runInContext(html.slice(start, html.indexOf("$('modal-caja').addEventListener('input'", start)), context);
+        let r = context.resumenActual();
+        assert.equal(r.caja.esperado, 40000);
+        assert.equal(r.cancelados.length, 2);
+        assert.equal(r.caja.devolucionesPendientes.length, 1);
+        assert.match(context.bloqueArqueo(r), /Arqueo pendiente: revisá las devoluciones/);
+        const s = M.freeze(p, M.defaults(), {});
+        s.meta = { reembolso: 30000, medioReembolso: 'efectivo', devolucionConfirmada: true };
+        saved.set('p1', s);
+        r = context.resumenActual();
+        assert.equal(r.caja.esperado, 10000);
+        assert.equal(r.caja.devolucionesPendientes.length, 0);
+        assert.match(context.bloqueArqueo(r), /La caja cuadra/);
+    });
     test(path + ': concurrent waiter creation commits the request and order exactly once', async () => {
         const { adapter, api, docs } = store({ 'solicitudes_mesa/s1': { estado: 'pendiente', operacion: 'crear', mesa: 2 }, 'config/contador': { ultimo: 8 } });
         const html = readFileSync(new URL('../' + path, import.meta.url), 'utf8');

@@ -2238,11 +2238,11 @@
 
         // ===== Pedidos en vivo =====
         function escucharPedidos() {
-            // Optimización: filtrar por estado en el servidor para no leer cancelados/archivados.
+            // Caja necesita todos los pedidos abiertos, incluidos cancelados; no truncar a 300.
             // El camarero SOLO consulta pedidos locales (el tipo también se exige en las reglas).
             const q = esCamarero
                 ? query(collection(db, 'pedidos'), where('tipo', '==', 'local'), limit(300))
-                : query(collection(db, 'pedidos'), where('estado', 'in', ['nuevo', 'preparacion', 'en_camino', 'entregado', 'cancelado']), limit(300));
+                : query(collection(db, 'pedidos'), where('estado', 'in', ['nuevo', 'preparacion', 'en_camino', 'entregado', 'cancelado']));
             cancelarEscucha = onSnapshot(q, (snap) => {
                 $('aviso-error').classList.add('hidden');
                 pedidos = snap.docs.map(d => ({ id: d.id, ...d.data({ serverTimestamps: 'estimate' }) })).filter(p => p.estado !== 'archivado').sort((a, b) => creadoMs(b) - creadoMs(a));
@@ -2297,6 +2297,7 @@
                 mostrarError('Ese cambio no está permitido: un pedido no puede volver atrás, solo avanzar o cancelarse.');
                 return;
             }
+            if (estado === 'cancelado') return gestionarCancelacion(actual);
             try {
                 await updateDoc(doc(db, 'pedidos', id), { estado: estado, estadoActualizado: serverTimestamp() });
             } catch (e) {
@@ -2304,10 +2305,43 @@
             }
         }
 
-        async function cambiarPago(id, pago) {
+        let cancelacionGuardando = false;
+        async function gestionarCancelacion(p) {
+            if (esDelivery || esCamarero || cancelacionGuardando) return;
+            const meta = comercial?.saved(p.id)?.meta || {};
+            let refund = 0, refundMethod = null;
+            if (p.pagado === true) {
+                const value = prompt('Importe TOTAL realmente devuelto por este pedido (Gs). Escribí 0 si no devolviste dinero. No es un importe adicional. No lo registres también como gasto; si ya lo anotaste allí, corregí ese gasto antes de continuar.', meta.reembolso || 0);
+                if (value === null) return;
+                refund = Number(value);
+                if (!value.trim() || !Number.isSafeInteger(refund) || refund < 0 || refund > Number(p.total)) { mostrarError('Devolución inválida: ingresá un entero entre 0 y el total cobrado.'); return; }
+                if (refund > 0) {
+                    refundMethod = prompt('Medio REAL de devolución: efectivo, transferencia o pos.', meta.medioReembolso || p.pago || 'efectivo');
+                    if (refundMethod === null) return;
+                    if (!['efectivo', 'transferencia', 'pos'].includes(refundMethod)) { mostrarError('Medio de devolución inválido.'); return; }
+                }
+            }
+            if (!confirm((p.estado === 'cancelado' ? '¿Confirmar la devolución de ' : '¿Cancelar el pedido de ') + ((p.cliente && p.cliente.nombre) || 'este cliente') + '?\n\nDevolución: ' + gs(refund) + (refundMethod ? ' · ' + refundMethod : '') + '\nSolo se descuenta de caja el dinero realmente devuelto. El cobro original se conserva.')) return;
+            cancelacionGuardando = true;
+            try {
+                const saved = await comercialDB.cancelOrder(p.id, { expectedOrder: p, refund, refundMethod, expectedRefund: meta.reembolso || 0, expectedRefundMethod: meta.medioReembolso || null });
+                comercial.cacheSaved(saved);
+                refrescarCaja();
+                mostrarToast('Cancelación y devolución guardadas.');
+            } catch (e) { mostrarError('No se pudo guardar la cancelación/devolución: ' + e.message); }
+            finally { cancelacionGuardando = false; }
+        }
+
+        async function cambiarPago(id, pago, completarCobrado = false) {
             if (esDelivery || esCamarero) return;
             try {
-                await updateDoc(doc(db, 'pedidos', id), { pago: pago });
+                await runTransaction(db, async tx => {
+                    const ref = doc(db, 'pedidos', id), current = await tx.get(ref);
+                    if (!current.exists() || current.data().cierreId || current.data().estado === 'archivado'
+                        || completarCobrado && (current.data().pagado !== true || Object.hasOwn(PAGOS, current.data().pago) || !Object.hasOwn(PAGOS, pago))
+                        || !completarCobrado && (current.data().pagado === true || current.data().estado === 'cancelado')) throw Error('No se cambia el medio de un pedido cobrado con medio registrado o ya cerrado.');
+                    tx.update(ref, { pago });
+                });
             } catch (e) {
                 mostrarError('No se pudo guardar la forma de pago: ' + e.message);
             }
@@ -2333,6 +2367,12 @@
                 if (!esDelivery && !esCamarero) cambiarEstado(p.id, b.dataset.estado);
             } else if (acc === 'pago') {
                 if (!esDelivery && !esCamarero) cambiarPago(p.id, b.dataset.pago === p.pago ? null : b.dataset.pago);
+            } else if (acc === 'completar-pago') {
+                if (esDelivery || esCamarero) return;
+                const medio = prompt('Este pedido ya figura cobrado pero no tiene medio válido. Medio REAL recibido: efectivo, transferencia o pos. No se cobra otra vez.');
+                if (medio === null) return;
+                if (!Object.hasOwn(PAGOS, medio)) { mostrarError('Medio de pago inválido.'); return; }
+                if (confirm('¿Completar el cobro existente de ' + numeroCorto(p) + ' como ' + medio + '? No se registra un segundo cobro.')) cambiarPago(p.id, medio, true);
             } else if (acc === 'compartir-resumen') {
                 compartirResumenPedido(p);
             } else if (acc === 'imprimir') {
@@ -2344,15 +2384,9 @@
             } else if (acc === 'cobrar') {
                 if (!esDelivery && !esCamarero) abrirCobro(p);
             } else if (acc === 'cancelar') {
-                if (!esDelivery && !esCamarero) {
-                    const nombre = (p.cliente && p.cliente.nombre) || 'este cliente';
-                    const aviso = estadoDe(p) === 'entregado'
-                        ? '\n\nEste pedido ya figura como ENTREGADO: al cancelarlo deja de sumar en la caja.'
-                        : '';
-                    if (confirm('¿Cancelar el pedido de ' + nombre + '?' + aviso + '\n\nQuedará en la pestaña "Cancelados" y no se puede deshacer.')) {
-                        cambiarEstado(p.id, 'cancelado');
-                    }
-                }
+                if (!esDelivery && !esCamarero) cambiarEstado(p.id, 'cancelado');
+            } else if (acc === 'devolucion') {
+                if (p.estado === 'cancelado' && p.pagado === true) gestionarCancelacion(p);
             }
         });
 
@@ -2534,7 +2568,7 @@
 
             const pagoActual = PAGOS[p.pago] ? p.pago : '';
             let pagoHtml = '';
-            if (!esDelivery && !esCamarero && e !== 'cancelado') {
+            if (!esDelivery && !esCamarero && e !== 'cancelado' && p.pagado !== true) {
                 pagoHtml = `<div class="pedido-pagos flex flex-wrap items-center gap-1.5"><span class="text-xs font-semibold text-neutral-500">Pago:</span>` +
                     Object.entries(PAGOS).map(([k, v]) => `<button type="button" data-accion="pago" data-pago="${k}" data-id="${idAttr}" class="text-xs font-bold px-2.5 py-1 rounded-lg ${pagoActual === k ? 'bg-neutral-800 text-white' : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'}">${v.icono} ${v.label}</button>`).join('') + `</div>`;
             } else if (esDelivery && pagoActual) {
@@ -2544,10 +2578,13 @@
             if (!esDelivery && !esCamarero) {
                 if (e !== 'cancelado') {
                     botones += `<button type="button" data-accion="cancelar" data-id="${idAttr}" class="text-xs bg-red-100 hover:bg-red-200 text-red-700 font-bold px-3 py-2.5 rounded-xl">✖ Cancelar</button>`;
+                } else if (p.pagado === true) {
+                    botones += `<button type="button" data-accion="devolucion" data-id="${idAttr}" class="text-xs bg-amber-100 hover:bg-amber-200 text-amber-900 font-bold px-3 py-2.5 rounded-xl">💸 Devolución</button>`;
                 }
             }
 
             if (p.pagado) pagoHtml += cobroInfoHtml(p);
+            if (!esDelivery && !esCamarero && p.pagado === true && !Object.hasOwn(PAGOS, p.pago)) botones += `<button type="button" data-accion="completar-pago" data-id="${idAttr}" class="text-xs bg-amber-100 text-amber-900 font-bold px-3 py-2.5 rounded-xl">⚠️ Completar medio de cobro</button>`;
             const abierto = abiertos.has(p.id);
             const tipoInfo = TIPOS[p.tipo] || TIPOS.delivery;
             const origenTxt = (!sinReparto && p.origen === 'panel') ? ' · teléfono' : '';
@@ -2693,7 +2730,7 @@
                 ['coca-15l', 'Coca Cola 1.5LT', 17000]
             ]
         };
-        comercialDB = commercialStore({ db, collection, doc, query, orderBy, documentId, startAfter, limit, getDocs, onSnapshot, runTransaction, serverTimestamp }, {
+        comercialDB = commercialStore({ db, collection, doc, query, where, orderBy, documentId, startAfter, limit, getDocs, getDocsFromServer, onSnapshot, runTransaction, serverTimestamp }, {
             admin: adminActivo, orders: () => pedidos, menu: () => MENU,
             uid: () => auth.currentUser?.uid || '', email: () => auth.currentUser?.email || '',
             error: mostrarError, toast: mostrarToast
@@ -3119,8 +3156,8 @@
 
         function resumenActual() {
             const entregados = pedidos.filter(p => estadoDe(p) === 'entregado' && p.pagado === true && !p.cierreId);
-            const cancelados = pedidos.filter(p => estadoDe(p) === 'cancelado');
-            const enCurso = pedidos.filter(p => ACTIVOS.includes(estadoDe(p)) || estadoDe(p) === 'entregado' && p.pagado !== true);
+            const cancelados = pedidos.filter(p => estadoDe(p) === 'cancelado' && !p.cierreId);
+            const enCurso = pedidos.filter(p => !p.cierreId && (ACTIVOS.includes(estadoDe(p)) || estadoDe(p) === 'entregado' && p.pagado !== true));
             const total = entregados.reduce((a, p) => a + Number(p.total || 0), 0);
             const porTamano = {};
             let pizzas = 0;
@@ -3148,8 +3185,9 @@
             const pico = Object.entries(hs).sort((a, b) => b[1] - a[1])[0];
             const horaPico = pico ? { hora: Number(pico[0]), pedidos: pico[1] } : null;
             const M = window.MBComercial;
-            const registros = pedidos.map(p => M.view(p, comercial?.saved(p.id), comercial?.config(), MENU));
+            const registros = pedidos.filter(p => !p.cierreId).map(p => M.view(p, comercial?.saved(p.id), comercial?.config(), MENU));
             const caja = M.cash(registros, gastos, fondo);
+            caja.devolucionesPendientes = cancelados.filter(p => p.pagado === true && comercial?.saved(p.id)?.meta?.devolucionConfirmada !== true);
             const financiero = M.report(registros, gastos, {}, comercial?.config());
             const incluidos = M.report(registros.filter(s => entregados.some(p => p.id === s.pedidoId)), [], {}, comercial?.config());
             pizzas = incluidos.pizzas;
@@ -3225,6 +3263,7 @@
                         <select id="gasto-medio" class="border rounded-lg p-2"><option value="efectivo">Efectivo</option><option value="transferencia">Transferencia</option><option value="pos">POS</option></select>
                     </div>
                     ${lista || '<p class="text-xs text-neutral-500">Sin gastos anotados.</p>'}
+                    <p class="text-xs text-amber-800">Devoluciones de pedidos: usá Cancelados → Devolución. No las anotes también como gasto.</p>
                 </div>`;
         }
 
@@ -3273,6 +3312,7 @@
                 const hayAlgo = r.entregados.length + r.cancelados.length + gastos.length > 0;
                 if (r.caja.gastosSinMedio) mostrarError('Arqueo provisional: hay gastos sin medio de pago. Usá Editar en los gastos antes de cerrar; no se supone que fueron en efectivo.');
                 cont.innerHTML = bloqueFondo() + bloqueResumen(r) + bloqueTipos(r.porTipo) + bloquePagos(r.porPago, r.caja.gastosEfectivo + r.caja.reembolsosEfectivo, r.total, fondo) + bloqueGastos() + bloqueComparar(r) + bloqueHoras(r) + bloqueExtra(r) + bloqueArqueo(r) +
+                    (r.caja.devolucionesPendientes.length ? `<div class="bg-amber-50 border border-amber-300 rounded-xl p-4 text-sm"><b>Revisá las devoluciones antes de cerrar:</b> estos pedidos cancelados figuran cobrados. Confirmá cuánto devolviste (0 si no hubo devolución).<div class="flex flex-wrap gap-2 mt-2">${r.caja.devolucionesPendientes.map(p => `<button type="button" data-revisar-devolucion="${esc(p.id)}" class="bg-amber-100 font-bold rounded-lg px-3 py-2">💸 ${esc(numeroCorto(p))} · Devolución</button>`).join('')}</div></div>` : '') +
                     `<div class="bg-white border rounded-xl p-4 text-sm">Ventas entregadas (incluye pendientes): <b>${gs(r.financiero.netas)}</b> · Cobrado: <b>${gs(r.financiero.cobrado)}</b> · Pendiente: <b>${gs(r.financiero.pendiente)}</b><br>Compras: ${gs(r.financiero.compras)} · Costo producción conocido: ${gs(r.financiero.costoProduccion)} · <b>Ganancia neta no confirmada</b> hasta completar costos y gastos. Ver Estadísticas.<br>Solo egresos en efectivo afectan el arqueo. Pedidos pendientes de cobro quedan abiertos.</div>` +
                     (r.enCurso.length ? `<p class="text-sm text-amber-900 bg-amber-100 border border-amber-300 rounded-xl px-4 py-3">⚠️ Hay ${r.enCurso.length} pedido(s) en curso. No entran en este cierre: quedan en el panel para el próximo.</p>` : '') +
                      `<button type="button" id="btn-cerrar-caja" ${hayAlgo ? '' : 'disabled'} class="w-full bg-neutral-900 hover:bg-black disabled:opacity-40 text-white font-bold py-3 rounded-xl transition">🔒 Cerrar caja y limpiar panel</button>
@@ -3327,19 +3367,19 @@
         async function cerrarCaja() {
             if (!adminActivo()) return;
             const r = resumenActual();
-            if (gastoGuardando || nuevo.guardando) { mostrarError('Esperá a que termine de guardarse la operación en curso antes de cerrar.'); return; }
+            if (gastoGuardando || nuevo.guardando || cancelacionGuardando || cobro?.guardando) { mostrarError('Esperá a que termine de guardarse la operación en curso antes de cerrar.'); return; }
             const aArchivar = [...r.entregados, ...r.cancelados];
             if (!aArchivar.length && !gastos.length) return;
             if (r.enCurso.some(p => p.pagado === true)) { mostrarError('Hay anticipos cobrados en pedidos en curso. Completá o cancelá esos pedidos antes de cerrar para no contar el efectivo en dos cajas.'); return; }
             if (aArchivar.length * 2 + gastos.length + 2 > 440) { mostrarError('Son demasiados pedidos para un cierre seguro (aproximadamente 200).'); return; }
             if (!confirm('¿Cerrar la caja?\n\nTotal: ' + gs(r.total) + '\nEntregados: ' + r.entregados.length + ' · Cancelados: ' + r.cancelados.length +
-                '\nGastos: ' + gs(r.totalGastos) + '\n\nSe guarda el reporte y estos pedidos salen del panel.')) return;
+                '\nGastos: ' + gs(r.totalGastos) + '\n\nNo cobres ni registres gastos desde otras terminales mientras se cierra. Se guarda el reporte y estos pedidos salen del panel.')) return;
             const btn = $('btn-cerrar-caja');
             if (btn) { btn.disabled = true; btn.textContent = 'Guardando...'; }
             try {
                 const contado = contadoTmp === '' ? null : Math.round(Number(contadoTmp));
                 if (contado !== null && (!Number.isSafeInteger(contado) || contado < 0)) throw Error('Efectivo contado inválido.');
-                const result = await comercialDB.close({ ids: aArchivar.map(p => p.id), expenseIds: gastos.map(g => g.id), counted: contado, opening: fondo, expectedOrders: aArchivar });
+                const result = await comercialDB.close({ ids: aArchivar.map(p => p.id), expenseIds: gastos.map(g => g.id), counted: contado, opening: fondo, expectedOrders: aArchivar, expectedCash: r.caja.esperado });
                 result.records.forEach(s => comercial.cacheSaved(s));
                 cargarUltimos(); contadoTmp = ''; mostrarToast('🔒 Caja cerrada con detalle económico permanente. La numeración continúa sin reiniciarse.'); tabCaja = 'historial';
                 await cargarCierres();
@@ -3399,6 +3439,8 @@
             if (e.target.closest('[data-cli-nuevo]')) { abrirCliente(null); return; }
             if (e.target.closest('#btn-cerrar-caja')) { cerrarCaja(); return; }
             if (e.target.closest('[data-gasto-add]')) { agregarGasto(); return; }
+            const devolucion = e.target.closest('[data-revisar-devolucion]');
+            if (devolucion) { const p = pedidos.find(x => x.id === devolucion.dataset.revisarDevolucion); if (p) gestionarCancelacion(p); return; }
             const ge = e.target.closest('[data-gasto-edit]');
             if (ge && adminActivo()) {
                 const g = gastos.find(x => x.id === ge.dataset.gastoEdit); if (!g) return;
@@ -3557,15 +3599,16 @@
         function bloqueArqueo(r) {
             return `<div class="bg-white rounded-2xl border border-neutral-200 p-4 space-y-2">
                 <div class="text-xs font-semibold uppercase tracking-wider text-neutral-500">🧮 Arqueo de caja (opcional)</div>
+                <p class="text-xs text-neutral-500">Ingresá TODO el efectivo físico del cajón, incluido el fondo inicial; no solo el sobrante.</p>
                 <div class="flex items-center justify-between gap-3"><label for="caja-contado" class="text-sm font-semibold">Efectivo contado (Gs)</label>
                 <input id="caja-contado" type="number" inputmode="numeric" min="0" value="${esc(contadoTmp)}" placeholder="0" class="w-36 bg-neutral-50 border border-neutral-300 rounded-xl px-3 py-2 text-sm text-right"></div>
-                <div id="caja-dif" class="text-sm font-bold">${r.caja?.gastosSinMedio ? 'Arqueo provisional: completá los medios de los gastos antiguos con Editar.' : textoDif(contadoTmp, efectivoEsperado(r))}</div></div>`;
+                <div id="caja-dif" class="text-sm font-bold">${r.caja?.devolucionesPendientes?.length ? 'Arqueo pendiente: revisá las devoluciones de los cancelados cobrados.' : r.caja?.gastosSinMedio ? 'Arqueo provisional: completá los medios de los gastos antiguos con Editar.' : textoDif(contadoTmp, efectivoEsperado(r))}</div></div>`;
         }
         $('modal-caja').addEventListener('input', (e) => {
             if (e.target.id !== 'caja-contado') return;
             contadoTmp = e.target.value;
             const r = resumenActual();
-            $('caja-dif').textContent = r.caja?.gastosSinMedio ? 'Arqueo pendiente: hay gastos sin medio registrado.' : textoDif(contadoTmp, efectivoEsperado(r));
+            $('caja-dif').textContent = r.caja?.devolucionesPendientes?.length ? 'Arqueo pendiente: revisá las devoluciones de los cancelados cobrados.' : r.caja?.gastosSinMedio ? 'Arqueo pendiente: hay gastos sin medio registrado.' : textoDif(contadoTmp, efectivoEsperado(r));
         });
         function bloqueExtra(c) {
             if (!(c.topSabores || []).length) return '';
