@@ -11,7 +11,7 @@ import { getDeliveryState } from './delivery.js';
 import { getEstadoLocal, getConfigLocalLista } from './config-listener.js';
 
 // Número de WhatsApp del local (desde index.html)
-const WHATSAPP_DESTINO = '595987359938';
+const WHATSAPP_DESTINO = '595986945445';
 const EMAIL_DESTINO = 'silverpy2@gmail.com';
 
 // A timeout does NOT cancel a Firestore write. Keep the same id and snapshot;
