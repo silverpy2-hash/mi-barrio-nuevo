@@ -959,28 +959,37 @@ body.tpv-mobile-ui.mbia-side-panel #mbia-modal {
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-sheet {
   max-width: none; max-height: none; height: 100%; border-radius: 0; box-shadow: none;
 }
-body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-head { padding: 4px 8px; gap: 6px; justify-content: flex-end; }
-/* En el panel solo se oculta el título: los botones (Actualizar y Limpiar)
-   quedan a la vista, junto al botón de refrescar de la extensión. */
+/* Barra del panel: fina, sin el bordó grueso y con las acciones centradas. */
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-head {
+  min-height: 30px;
+  padding: 2px 6px;
+  gap: 6px;
+  justify-content: center;
+  background: var(--tpv-ivory);
+  color: var(--tpv-ink);
+  border-bottom: 1px solid var(--tpv-line);
+}
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-head > .mbia-head-title { display: none; }
-body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-head-actions { flex: 1 1 auto; justify-content: flex-end; }
-body.tpv-mobile-ui.mbia-side-panel #mbia-modal #mbia-clear {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-head-actions { flex: 1 1 auto; justify-content: center; gap: 6px; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-head-icon {
   width: auto;
-  min-width: 0;
-  padding: 0 8px;
+  min-width: 30px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 7px;
+  border-color: var(--tpv-line-strong);
+  background: transparent;
+  color: var(--tpv-ink);
   font-size: 11px;
 }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal #mbia-clear { display: inline-flex; align-items: center; gap: 4px; }
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-head-icon-label { display: inline; }
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-close { display: none; }
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-body { flex: 1; padding: 6px; }
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa { padding: 6px; margin-bottom: 6px; }
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-head { font-size: 12px; gap: 4px; }
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-count { font-size: 10px; }
-body.tpv-mobile-ui.mbia-side-panel #mbia-modal #mbia-wa-refresh { min-height: 28px; padding: 3px 6px; font-size: 11px; }
-body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-head #mbia-wa-refresh { color: white; background: transparent; border-color: #ffffff70; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal #mbia-wa-refresh { min-height: 24px; padding: 0 7px; font-size: 12px; }
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-status[data-tone=""] { display: none; }
 /* Four complete 68px rows + three 6px gaps; more contacts scroll inside. */
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-list { min-height: 290px; max-height: 290px; }
