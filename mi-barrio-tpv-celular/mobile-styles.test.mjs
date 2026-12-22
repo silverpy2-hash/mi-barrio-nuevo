@@ -30,6 +30,9 @@ test('manual IA keeps the header actions compact and reserves four WhatsApp chat
   assert.match(css, /\.mbia-wa-list\s*\{[^}]*min-height:\s*240px/);
   assert.match(css, /\.mbia-wa-list\s*\{[^}]*align-content:\s*start/);
   assert.match(css, /\.mbia-wa-actions-col\s*\{[^}]*display:\s*flex/);
+  // En el panel se oculta solo el título; Actualizar y Limpiar quedan visibles.
+  assert.match(css, /\.mbia-head > \.mbia-head-title\s*\{[^}]*display:\s*none/);
+  assert.match(css, /\.mbia-head-icon-label\s*\{\s*display:\s*inline/);
 });
 
 test('automation widens only its own sheet and keeps the original manual IA dimensions', async () => {

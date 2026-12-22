@@ -2980,9 +2980,15 @@ test('manual: Limpiar y Actualizar van en el encabezado y el contador no ocupa u
         'Actualizar ya no ocupa la fila de WhatsApp');
     assert.match(html, /id="mbia-wa-count"[^>]*hidden/, 'el contador de chats no ocupa una línea');
     assert.doesNotMatch(html, /id="mbia-wa-interpretar"/, 'no hay botón suelto debajo de WhatsApp');
+    assert.match(html, /id="mbia-clear"[\s\S]*class="mbia-head-icon-label">Limpiar</,
+        'Limpiar sigue disponible en el encabezado');
     f.ia.open();
     await f.settle();
     assert.equal(f.nodes.get('mbia-wa-refresh').hidden, false);
+    assert.equal(f.nodes.get('mbia-clear').hidden, false);
+    f.nodes.get('mbia-input').value = 'Texto para limpiar';
+    f.nodes.get('mbia-clear').emit('click');
+    assert.equal(f.nodes.get('mbia-input').value, '', 'Limpiar borra la interpretación');
     assert.doesNotMatch(f.nodes.get('mbia-wa-list').innerHTML, /data-mbia-wa-interpretar-conv/,
         'el TPV conserva solo Usar datos');
     f.nodes.get('mbia-tab-asistente').emit('click');

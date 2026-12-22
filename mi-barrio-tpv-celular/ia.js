@@ -972,7 +972,7 @@ export function createMiBarrioIA(context = {}) {
                 </div>
                 <div class="mbia-head-actions">
                     <button type="button" id="mbia-wa-refresh" class="mbia-btn mbia-btn-ghost mbia-head-icon" aria-label="Actualizar la bandeja de WhatsApp" title="Actualizar">↻</button>
-                    <button type="button" id="mbia-clear" class="mbia-btn mbia-btn-ghost mbia-head-icon" aria-label="Limpiar texto, capturas y borrador" title="Limpiar">🗑</button>
+                    <button type="button" id="mbia-clear" class="mbia-btn mbia-btn-ghost mbia-head-icon" aria-label="Limpiar texto, capturas y borrador" title="Limpiar"><span aria-hidden="true">🗑</span><span class="mbia-head-icon-label">Limpiar</span></button>
                     <button type="button" class="mbia-close" id="mbia-close" aria-label="Cerrar Mi Barrio IA">✕</button>
                 </div>
             </header>
