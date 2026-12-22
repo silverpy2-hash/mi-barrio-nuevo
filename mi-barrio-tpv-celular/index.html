@@ -5505,6 +5505,98 @@ $('cfg-vista').addEventListener('click', (e) => {
             return { ok: true };
         }
 
+        // Alta silenciosa para la IA: guarda el pedido ya cotizado sin abrir ni
+        // tocar el formulario "Nuevo pedido" que el operador pueda estar usando.
+        async function guardarPedidoIA(draft) {
+            if (esDelivery || esCamarero) return { ok: false, error: 'Mi Barrio IA es solo para el administrador.' };
+            if (!draft || draft.accion !== 'pedido' || draft.listo !== true || (draft.errores || []).length) {
+                return { ok: false, error: 'El borrador del pedido no está listo.' };
+            }
+            const tipo = draft.tipo;
+            const mesa = tipo === 'local' ? Number(draft.mesa) : null;
+            if (tipo === 'local' && !mesas.includes(mesa)) return { ok: false, error: 'La mesa del pedido no está disponible.' };
+            const cliente = draft.cliente || {};
+            const mapa = tipo === 'delivery' ? linkMaps(cliente.mapa || '') : '';
+            const coords = tipo === 'delivery' ? coordsDeMaps(mapa || cliente.mapa || '') : null;
+            const enlace = tipo === 'delivery' ? (mapa || (coords ? linkDeCoords(coords) : '')) : '';
+            if (tipo === 'delivery' && !enlace) return { ok: false, error: 'Falta la ubicación del delivery.' };
+            const pizzas = (draft.pizzas || []).map(z => ({
+                tamano: z.tamano,
+                nombre: (MENU.tamanos[z.tamano] && MENU.tamanos[z.tamano].nombre) || z.tamano,
+                categoria: z.categoria || nuevoCat(z.sabores),
+                sabores: (z.sabores || []).slice(),
+                borde: !!z.borde,
+                precio: Number(z.precio) || 0,
+            }));
+            const extras = (draft.extras || []).map(x => ({
+                item: x.nombre, cantidad: x.cantidad, precioUnitario: Number(x.precioUnitario) || 0,
+            }));
+            if (!pizzas.length && !extras.length) return { ok: false, error: 'El pedido no tiene pizzas ni extras.' };
+            const entrada = draft.entrada === 'entregado' ? 'entregado' : 'nuevo';
+            const nombre = cliente.nombre || (tipo === 'retiro' ? 'Mostrador' : (tipo === 'local' ? 'Mesa ' + mesa : 'Cliente'));
+            const celular = cliente.celular || '';
+            const direccion = tipo === 'delivery' ? (cliente.referencia || '') : '';
+            const notas = cliente.notas || '';
+            const desc = Math.max(0, Number(draft.descuento) || 0);
+            const env = Math.max(0, Number(draft.envio) || 0);
+            const total = Math.max(0, Number(draft.total) || 0);
+            const lineas = ['*PEDIDO ' + TIPOS[tipo].label.toUpperCase() + ' (cargado por Mi Barrio IA)*', 'Cliente: ' + nombre];
+            if (tipo === 'local') lineas.push('🪑 Mesa: ' + mesa);
+            if (celular) lineas.push('Celular: ' + telBonito(celular));
+            if (enlace) lineas.push('Ubicación: ' + enlace);
+            if (direccion) lineas.push('Referencia: ' + direccion);
+            pizzas.forEach((z, i) => lineas.push('• Pizza ' + (i + 1) + ' ' + z.nombre + ': ' + z.sabores.join(', ') + (z.borde ? ' · Borde relleno' : '') + ' - ' + gs(z.precio)));
+            extras.forEach(x => lineas.push('• ' + x.item + ' x' + x.cantidad));
+            if (notas) lineas.push('Notas: ' + notas);
+            if (env > 0) lineas.push('Delivery: ' + gs(env));
+            if (desc > 0) lineas.push('Descuento: ' + gs(desc));
+            lineas.push('TOTAL: ' + gs(total));
+            const datos = {
+                local: 'mi-barrio',
+                estado: entrada,
+                creado: serverTimestamp(),
+                tipo,
+                mesa,
+                origen: 'panel',
+                canalComercial: 'tpv',
+                motivoDescuento: draft.motivo || null,
+                pago: draft.pago || null,
+                pagado: false,
+                descuento: desc,
+                costoDelivery: env,
+                distanciaKm: draft.distanciaKm ? Number(Number(draft.distanciaKm).toFixed(2)) : null,
+                cliente: { nombre, direccion, celular, notas, lat: coords ? coords.lat : null, lng: coords ? coords.lng : null, mapa: enlace },
+                pizzas,
+                extras,
+                total,
+                mensaje: lineas.join('\n'),
+                comandaImpresa: false,
+            };
+            if (entrada === 'entregado') datos.estadoActualizado = serverTimestamp();
+            const ref = doc(collection(db, 'pedidos'));
+            propios.add(ref.id);
+            try {
+                await runTransaction(db, async (tx) => {
+                    const c = await tx.get(refContador());
+                    const economic = await comercialDB.prepareNew(tx, ref.id, datos);
+                    datos.numero = ((c.exists() && c.data().ultimo) || 0) + 1;
+                    await recordarCliente(tx, datos, Date.now());
+                    tx.set(refContador(), { ultimo: datos.numero }, { merge: true });
+                    tx.set(ref, datos);
+                    comercialDB.writeNew(tx, ref.id, economic);
+                });
+                return { ok: true, pedidoId: ref.id, numero: datos.numero };
+            } catch (e) {
+                propios.delete(ref.id);
+                return {
+                    ok: false,
+                    error: e.code === 'permission-denied'
+                        ? 'Firebase no dejó guardar el pedido.'
+                        : ('No se pudo guardar el pedido: ' + e.message),
+                };
+            }
+        }
+
         async function confirmarBorradorIA(draft) {
             const applied = aplicarBorradorIA(draft);
             if (!applied.ok) return applied;
@@ -5602,11 +5694,9 @@ $('cfg-vista').addEventListener('click', (e) => {
                         renderNuevo();
                         $('modal-nuevo').classList.add('hidden');
                     },
-                    // El alta automática del pedido solo corre si el operador no
-                    // está usando el formulario de nuevo pedido.
-                    puedeAutomatizar: () => !esDelivery && !esCamarero &&
-                        $('modal-nuevo').classList.contains('hidden') &&
-                        !nuevo.pizzas.length && !nuevo.guardando && !edicionFormularioIA,
+                    // Alta silenciosa: el pedido completo de la IA se guarda sin
+                    // abrir el formulario ni tocar lo que el operador esté cargando.
+                    guardarPedidoIA,
                     helpers: {
                         nuevoCat,
                         nuevoPrecio,

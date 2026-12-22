@@ -1771,6 +1771,15 @@ async function enviarResumen(fb, fetchFn, body = {}, env = process.env, nowMs = 
             enviadoEn: sent.at || nowMs,
             actualizadoEn: nowMs,
         }, { mask: ['estado', 'envioEstado', 'ycloudId', 'wamid', 'enviadoEn', 'actualizadoEn'] }),
+        updateWrite(fb, `${SUGGESTIONS}/${sugerenciaId}`, {
+            respuesta: texto,
+            estado: 'enviada',
+            enviadaEn: sent.at || nowMs,
+            actualizadoEn: nowMs,
+            envioEstado: sent.status || 'accepted',
+            ycloudId: sent.id || null,
+            wamid: sent.wamid || null,
+        }, { mask: ['respuesta', 'estado', 'enviadaEn', 'actualizadoEn', 'envioEstado', 'ycloudId', 'wamid'] }),
     ], { fetchFn });
 
     return {

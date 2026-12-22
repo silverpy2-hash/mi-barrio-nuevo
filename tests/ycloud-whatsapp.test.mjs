@@ -2459,6 +2459,10 @@ test('automática: pedido listo requiere revisión humana y confirmar no crea un
     assert.equal((await f.tick()).estado, 'pedido_listo');
     const sugerenciaId = f.conv().iaPedidoListo;
     assert.ok(sugerenciaId);
+    assert.equal(f.calls.sends.length, 0,
+        'el pedido completo no manda la respuesta conversacional: la manda el TPV con el resumen');
+    assert.equal(f.store.read(`${ATENCION_SUGGESTIONS}/${sugerenciaId}`).estado, 'pendiente',
+        'queda pendiente para que el TPV confirme el pedido');
     assert.equal([...f.store.docs.keys()].some(path => path.startsWith('pedidos/')), false);
     await f.receive('¿Cuánto tarda?');
     f.advance();
@@ -3124,6 +3128,10 @@ function frontendFixture(options = {}) {
             saves++;
             return saveImpl(draft, saves);
         },
+        guardarPedidoIA: async draft => {
+            saves++;
+            return saveImpl(draft, saves);
+        },
         ejecutarOperaciones: async operations => {
             opsCalls.push(operations);
             return { ok: true, mensaje: 'Operación simulada.' };
@@ -3452,8 +3460,7 @@ test('TPV: un pedido listo se crea y el resumen sale solo, sin copiar a mano', a
         inbox: sim,
         save: draft => { saved.push(draft); return { ok: true, pedidoId: 'ped-automatico' }; },
     });
-    f.ia.open();
-    await f.settle();
+    // Sin abrir el panel: el alta automática no depende de la interfaz.
     const timers = new Map();
     let nextId = 0;
     f.win.setTimeout = fn => { timers.set(++nextId, fn); return nextId; };
@@ -3467,13 +3474,19 @@ test('TPV: un pedido listo se crea y el resumen sale solo, sin copiar a mano', a
     assert.equal(saved.length, 1, 'el TPV creó el pedido automáticamente');
     assert.equal(saved[0].total, 60000);
     assert.equal(saved[0].pago, 'efectivo');
+    const confirmado = f.calls.inbox.find(call => call.accion === 'atencion_confirmar_pedido');
+    assert.ok(confirmado, 'registra la confirmación del pedido creado');
+    assert.equal(confirmado.pedidoId, 'ped-automatico');
     const resumen = f.calls.inbox.find(call => call.accion === 'atencion_resumen');
     assert.ok(resumen, 'envía el resumen del pedido al cliente');
     assert.equal(resumen.sugerenciaId, sugerenciaId);
     assert.match(resumen.respuesta, /Total: 60[.,]000 Gs/);
     assert.match(resumen.respuesta, /Pago: Efectivo/);
-    assert.equal(f.calls.inbox.some(call => call.accion === 'atencion_confirmar_pedido'), true);
-    assert.match(f.nodes.get('mbia-atencion-status').textContent, /resumen enviado al cliente/);
+    assert.doesNotMatch(resumen.respuesta, /pendiente de confirmación/i,
+        'el resumen no pide confirmación');
+    assert.equal(f.calls.inbox.some(call => call.accion === 'atencion_enviar'), false,
+        'no manda la respuesta conversacional además del resumen');
+    assert.match(f.nodes.get('mbia-atencion-status').textContent, /creado y enviado al cliente/);
     f.ia.destroy();
 });
 

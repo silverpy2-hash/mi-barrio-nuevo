@@ -259,6 +259,15 @@ async function procesarTrabajo(fb, { fetchFn, env, now }, job, token) {
     }
     // Cached pending replies survive a process restart without another AI call.
     await db.commit(fb, [patch(fb, suggestionPath(sugerenciaId), { workerToken: token, colaRevision: job.revision })], { fetchFn });
+    // Pedido completo: la respuesta final la manda el TPV con el resumen ya
+    // cotizado (total, pago y alias). El servidor solo lo deja listo y no envía
+    // la respuesta conversacional, así el cliente no recibe dos mensajes.
+    if (suggestion.pedido) {
+        const listo = await terminar(fb, fetchFn, job, token, 'pedido_listo', pending, {
+            iaPedidoWebPendiente: false, iaActualizadaEn: now(), iaPedidoListo: sugerenciaId,
+        }, conv.iaGeneracion, now);
+        return listo ? 'pedido_listo' : 'respuesta_cancelada';
+    }
     const sent = suggestion.respuesta
         ? await atencion.enviar(fb, fetchFn, { sugerenciaId }, env, now())
         : { status: 200 };

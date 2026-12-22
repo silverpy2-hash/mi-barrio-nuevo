@@ -1276,14 +1276,14 @@ export function createMiBarrioIA(context = {}) {
                 $('mbia-auto-status').dataset.state = data.estado;
                 if (data.estado === 'respuesta_preparada') delay = 100;
                 if (data.estado === 'atencion_inactiva') delay = 15000;
-                const refrescar = state.open && !cambiandoIA.size && (data.estado === 'pedido_listo' ||
-                    (data.estado !== 'sin_trabajo' && data.estado !== 'atencion_inactiva' &&
+                const refrescar = !cambiandoIA.size && (data.estado === 'pedido_listo' ||
+                    (state.open && data.estado !== 'sin_trabajo' && data.estado !== 'atencion_inactiva' &&
                         state.pestana === 'asistente'));
                 if (refrescar) await refrescarWhatsapp();
                 // Pedido completo: el TPV lo crea y envía el resumen por WhatsApp.
                 // Con la automatización pausada, todo queda para revisión manual.
                 const pausada = data.estado === 'atencion_inactiva' || data.estado === 'automatizacion_no_configurada';
-                if (state.open && !cambiandoIA.size && !pausada) void crearPedidoAutomatico();
+                if (!cambiandoIA.size && !pausada) void crearPedidoAutomatico();
             } catch (error) {
                 if (epoch === autoEpoch) {
                     $('mbia-auto-status').textContent = 'Conexión interrumpida. La atención queda guardada, sin reenvíos inciertos.';
@@ -1874,6 +1874,26 @@ export function createMiBarrioIA(context = {}) {
         }
     }
 
+    // Arma el borrador cotizado de una sugerencia sin tocar la interfaz: lo usan
+    // la revisión manual y la confirmación automática del TPV.
+    async function borradorDeSugerencia(selected) {
+        const base = { ...selected.pedido, accion: 'pedido', entrada: 'nuevo' };
+        base.cliente = isObject(base.cliente) ? { ...base.cliente } : {};
+        const raw = completarClienteWhatsapp(base, {
+            clienteTelefono: selected.clienteTelefono || (selected.conversacionId ? '+' + selected.conversacionId : ''),
+            clienteNombre: selected.clienteNombre || '',
+        });
+        const draft = await prepararBorrador({
+            raw,
+            menu: typeof context.menu === 'function' ? context.menu() : {},
+            tramos: typeof context.tramos === 'function' ? context.tramos() : [],
+            mesas: typeof context.mesas === 'function' ? context.mesas() : [],
+            clientes: typeof context.clientes === 'function' ? context.clientes() : [],
+            helpers: context.helpers,
+        });
+        return { raw, draft };
+    }
+
     async function revisarPedidoAtencion() {
         if (!inboxEndpoint || atencionBusy()) return;
         const selected = sugerenciaSeleccionada();
@@ -1890,20 +1910,7 @@ export function createMiBarrioIA(context = {}) {
         updateBusy();
         renderAtencion();
         try {
-            const base = { ...selected.pedido, accion: 'pedido', entrada: 'nuevo' };
-            base.cliente = isObject(base.cliente) ? { ...base.cliente } : {};
-            const raw = completarClienteWhatsapp(base, {
-                clienteTelefono: selected.clienteTelefono || (selected.conversacionId ? '+' + selected.conversacionId : ''),
-                clienteNombre: selected.clienteNombre || '',
-            });
-            const draft = await prepararBorrador({
-                raw,
-                menu: typeof context.menu === 'function' ? context.menu() : {},
-                tramos: typeof context.tramos === 'function' ? context.tramos() : [],
-                mesas: typeof context.mesas === 'function' ? context.mesas() : [],
-                clientes: typeof context.clientes === 'function' ? context.clientes() : [],
-                helpers: context.helpers,
-            });
+            const { raw, draft } = await borradorDeSugerencia(selected);
             if (currentRevision !== revision) return;
             state.raw = raw;
             state.draft = draft;
@@ -1930,25 +1937,32 @@ export function createMiBarrioIA(context = {}) {
         }
     }
 
+    // Si el pedido automático no se puede crear, se avisa al cliente con la
+    // respuesta que preparó la IA (o una línea neutra) y queda para revisión manual.
+    const AVISO_REVISION = 'Recibimos tu pedido. El local lo está revisando y te confirmamos en breve.';
+
+    async function avisarPedidoParaRevision(suggestion, texto = '') {
+        const body = String(texto || (suggestion && suggestion.respuesta) || '').trim();
+        if (!body) return false;
+        try {
+            await llamarInbox({ accion: 'atencion_enviar', sugerenciaId: suggestion.id, respuesta: body });
+            setAtencionStatus('El pedido quedó para revisión; se avisó al cliente que el local lo revisa.', 'warn');
+        } catch (e) { /* queda todo para revisión manual */ }
+        return false;
+    }
+
     // Pedido automático: cuando el asistente ya interpretó un pedido completo, el
-    // TPV lo crea con el mismo flujo del administrador y envía el resumen al
-    // cliente por WhatsApp. Si algo no está perfecto, queda en «Pedido listo».
+    // TPV lo crea solo, sin abrir formularios ni pedir copiar nada, y manda al
+    // cliente el resumen cotizado (total, pago y alias) por WhatsApp.
     async function crearPedidoAutomatico() {
         if (soloManual || autoCreando || !inboxEndpoint) return false;
-        if (!state.open) return false;
-        if (state.draft || state.loading || state.confirming || state.revalidando ||
-            state.editandoFormulario || state.whatsappPedido) return false;
-        // Nunca pisar lo que el operador está escribiendo en la IA manual.
-        if (String(input.value || '').trim() || state.images.length) return false;
-        if (whatsapp.cargandoLista || whatsapp.cargandoChat || whatsapp.viendo) return false;
-        if (atencion.edicion || atencion.enviando || atencion.procesando || atencion.guardando) return false;
-        if (typeof context.puedeAutomatizar === 'function' && !context.puedeAutomatizar()) return false;
-        const pendiente = whatsapp.lista.find(item => item && item.iaPedidoListo &&
+        if (typeof context.guardarPedidoIA !== 'function') return false;
+        if (state.confirming || state.revalidando || state.editandoFormulario) return false;
+        if (atencion.enviando || atencion.procesando || atencion.guardando || cambiandoIA.size) return false;
+        const pedidoListo = whatsapp.lista.find(item => item && item.iaPedidoListo &&
             !autoCreados.has(String(item.iaPedidoListo)));
-        if (!pendiente) return false;
-        const sugerenciaId = String(pendiente.iaPedidoListo);
-        // Tampoco cambiar la sugerencia que el operador tiene abierta en pantalla.
-        if (atencion.seleccionadaId && atencion.seleccionadaId !== sugerenciaId) return false;
+        if (!pedidoListo) return false;
+        const sugerenciaId = String(pedidoListo.iaPedidoListo);
         autoCreados.add(sugerenciaId);
         autoCreando = true;
         try {
@@ -1956,22 +1970,34 @@ export function createMiBarrioIA(context = {}) {
             const suggestion = atencion.sugerencias.find(item => item && item.id === sugerenciaId);
             if (!suggestion || suggestion.estado !== 'pendiente' || suggestion.pedidoConfirmado === true ||
                 suggestion.pedidoVencido === true || !isObject(suggestion.pedido)) return false;
-            atencion.seleccionadaId = sugerenciaId;
-            await revisarPedidoAtencion();
-            if (!state.draft || !state.draft.listo || state.draft.errores.length) {
+            const { draft } = await borradorDeSugerencia(suggestion);
+            if (!draft || !draft.listo || draft.errores.length) {
                 setAtencionStatus('El pedido automático quedó para revisión manual.', 'warn');
-                return false;
+                return avisarPedidoParaRevision(suggestion);
             }
-            await confirmar();
-            if (!state.replyConfirmed) return false;
-            const resumen = String(state.replyText || '').trim();
-            if (!resumen) return false;
+            const guardado = await context.guardarPedidoIA(draft);
+            if (!guardado || guardado.ok !== true) {
+                setAtencionStatus('No se pudo crear el pedido automáticamente: ' +
+                    ((guardado && guardado.error) || 'error'), 'warn');
+                return avisarPedidoParaRevision(suggestion, AVISO_REVISION);
+            }
             try {
-                await llamarInbox({ accion: 'atencion_resumen', sugerenciaId, respuesta: resumen });
-                setAtencionStatus('Pedido creado y resumen enviado al cliente por WhatsApp.', 'ok');
-            } catch (e) {
-                setAtencionStatus('El pedido se creó, pero no se pudo enviar el resumen: ' +
-                    (e && e.message ? e.message : 'error'), 'warn');
+                await llamarInbox({
+                    accion: 'atencion_confirmar_pedido',
+                    sugerenciaId,
+                    ...(guardado.pedidoId ? { pedidoId: guardado.pedidoId } : {}),
+                });
+            } catch (e) { /* el pedido ya quedó guardado en el TPV */ }
+            const resumen = crearRespuestaPedido(draft, typeof context.menu === 'function' ? context.menu() : {}, 0);
+            if (resumen) {
+                try {
+                    await llamarInbox({ accion: 'atencion_resumen', sugerenciaId, respuesta: resumen });
+                    setAtencionStatus('Pedido' + (guardado.numero ? ' #' + guardado.numero : '') +
+                        ' creado y enviado al cliente con el total.', 'ok');
+                } catch (e) {
+                    setAtencionStatus('Pedido creado, pero no se pudo enviar el resumen: ' +
+                        (e && e.message ? e.message : 'error'), 'warn');
+                }
             }
             await cargarAtencion({ silencioso: true });
             await refrescarWhatsapp();
