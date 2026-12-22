@@ -7,3 +7,5 @@ tests/
 tpv-push-backend/
 **/*.test.mjs
 **/test.mjs
+test_output.txt
+*.log
