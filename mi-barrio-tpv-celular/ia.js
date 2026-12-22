@@ -1001,7 +1001,6 @@ export function createMiBarrioIA(context = {}) {
                         <button type="button" id="mbia-wa-use" class="mbia-btn mbia-btn-primary">Usar conversación en la IA</button>
                     </div>
                 </section>
-                <div id="mbia-wa-actions" class="mbia-wa-actions" hidden><button type="button" id="mbia-wa-interpretar" class="mbia-btn mbia-btn-primary mbia-btn-small">Interpretar</button></div>
                 <section id="mbia-atencion" class="mbia-atencion" aria-label="Atención supervisada por WhatsApp" hidden>
                     <div class="mbia-wa-head" id="mbia-atencion-head">
                         <strong>Historial y atención supervisada</strong>
@@ -1101,8 +1100,6 @@ export function createMiBarrioIA(context = {}) {
     const waSection = $('mbia-wa');
     const waCount = $('mbia-wa-count');
     const waRefresh = $('mbia-wa-refresh');
-    const waActions = $('mbia-wa-actions');
-    const waInterpretar = $('mbia-wa-interpretar');
     const waStatus = $('mbia-wa-status');
     const waList = $('mbia-wa-list');
     const waChat = $('mbia-wa-chat');
@@ -1282,7 +1279,6 @@ export function createMiBarrioIA(context = {}) {
     function updateWhatsappBusy() {
         if (!inboxEndpoint) return;
         waRefresh.disabled = whatsapp.cargandoLista || whatsapp.cargandoChat;
-        if (waInterpretar) waInterpretar.disabled = send.disabled;
         waBack.disabled = whatsapp.cargandoChat;
         const snapshot = whatsapp.viendo && Array.isArray(whatsapp.viendo.snapshotIds) ? whatsapp.viendo.snapshotIds : [];
         waUse.disabled = !snapshot.length || state.loading || state.revalidando || state.confirming || state.editandoFormulario;
@@ -1947,7 +1943,6 @@ export function createMiBarrioIA(context = {}) {
         if (!inboxEndpoint || !waSection) return;
         renderAsistente();
         waSection.hidden = false;
-        if (waActions) waActions.hidden = false;
         const pendientes = whatsapp.lista.reduce((sum, item) => sum + (Number(item && item.pendientes) || 0), 0);
         waCount.textContent = whatsapp.lista.length
             ? `${whatsapp.lista.length} chat${whatsapp.lista.length === 1 ? '' : 's'} · ${pendientes} pendiente${pendientes === 1 ? '' : 's'}`
@@ -1968,7 +1963,10 @@ export function createMiBarrioIA(context = {}) {
                         `<span class="mbia-wa-item-preview">${esc(String(item && item.ultimoMensaje || '[Mensaje]'))}</span>` +
                         `<span class="mbia-wa-item-meta">${pend ? `<b>${pend} pendiente${pend === 1 ? '' : 's'}</b>` : '<b>Sin pendientes</b>'}` +
                         `<span>${esc(formatoFechaWhatsapp(item && item.ultimoFecha))}</span></span></button>` +
-                        `<button type="button" class="mbia-btn mbia-btn-primary mbia-btn-small" data-mbia-wa-use-conv="${esc(id)}" ${!pend || state.loading || state.confirming || state.revalidando || state.editandoFormulario || whatsapp.cargandoLista || whatsapp.cargandoChat ? 'disabled' : ''}>Usar datos</button></div>`;
+                        `<div class="mbia-wa-actions-col">` +
+                        `<button type="button" class="mbia-btn mbia-btn-primary mbia-btn-small" data-mbia-wa-use-conv="${esc(id)}" ${!pend || state.loading || state.confirming || state.revalidando || state.editandoFormulario || whatsapp.cargandoLista || whatsapp.cargandoChat ? 'disabled' : ''}>Usar datos</button>` +
+                        (soloManual ? `<button type="button" class="mbia-btn mbia-btn-ghost mbia-btn-small" data-mbia-wa-interpretar-conv="${esc(id)}" ${!pend || state.loading || state.confirming || state.revalidando || state.editandoFormulario || whatsapp.cargandoLista || whatsapp.cargandoChat ? 'disabled' : ''}>Interpretar</button>` : '') +
+                        `</div></div>`;
                 }).join('');
             } else {
                 waList.innerHTML = `<p class="mbia-wa-empty">${whatsapp.cargandoLista ? 'Cargando conversaciones…' : 'No hay conversaciones.'}</p>`;
@@ -2905,7 +2903,6 @@ export function createMiBarrioIA(context = {}) {
     closeButton.addEventListener('click', close);
     modal.addEventListener('click', (event) => { if (event.target === modal) close(); });
     send.addEventListener('click', interpretar);
-    waInterpretar?.addEventListener('click', interpretar);
     clearButton.addEventListener('click', limpiar);
     input.addEventListener('paste', pasteImages);
     input.addEventListener('input', () => {
@@ -2964,6 +2961,16 @@ export function createMiBarrioIA(context = {}) {
         waBack.addEventListener('click', volverListaWhatsapp);
         waList.addEventListener('click', (event) => {
             if (whatsapp.cargandoLista || whatsapp.cargandoChat) return;
+            const directo = event.target && event.target.closest ? event.target.closest('[data-mbia-wa-interpretar-conv]') : null;
+            if (directo) {
+                if (directo.disabled) return;
+                const id = directo.dataset && directo.dataset.mbiaWaInterpretarConv;
+                return abrirConversacionWhatsapp(id, true).then(() => {
+                    // Usar datos ya cargó la conversación en el campo; interpretar
+                    // directo evita el paso extra solo cuando hay algo para enviar.
+                    if (input.value.trim() || state.images.length) interpretar();
+                });
+            }
             const quick = event.target && event.target.closest ? event.target.closest('[data-mbia-wa-use-conv]') : null;
             if (quick) {
                 if (quick.disabled) return;

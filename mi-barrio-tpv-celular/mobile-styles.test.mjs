@@ -29,7 +29,7 @@ test('manual IA keeps the header actions compact and reserves four WhatsApp chat
   assert.match(css, /#mbia-wa-count\s*\{[^}]*display:\s*none/);
   assert.match(css, /\.mbia-wa-list\s*\{[^}]*min-height:\s*240px/);
   assert.match(css, /\.mbia-wa-list\s*\{[^}]*align-content:\s*start/);
-  assert.match(css, /\.mbia-wa-actions\s*\{[^}]*display:\s*flex/);
+  assert.match(css, /\.mbia-wa-actions-col\s*\{[^}]*display:\s*flex/);
 });
 
 test('automation widens only its own sheet and keeps the original manual IA dimensions', async () => {

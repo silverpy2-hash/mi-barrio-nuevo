@@ -2966,27 +2966,52 @@ test('pestañas: IA manual conserva chat e interpretación y Asistente reúne la
     assert.equal(f.saves, 0);
 });
 
-test('manual: Limpiar y Actualizar van en el encabezado y hay Interpretar bajo WhatsApp', async () => {
-    const f = frontendFixture();
+test('manual: Limpiar y Actualizar van en el encabezado y el contador no ocupa una fila', async () => {
+    const sim = createInboxSim();
+    sim.addConversation('595981123456', {
+        nombre: 'Ana Pérez',
+        mensajes: [frontMessage('m1', 'cliente', 'Quiero una muzza grande', { fechaMs: 1766300001000 })],
+    });
+    const f = frontendFixture({ inbox: sim });
     const html = f.nodes.get('mbia-modal').innerHTML;
     assert.match(html, /class="mbia-head-actions"[\s\S]*mbia-wa-refresh[\s\S]*mbia-clear[\s\S]*mbia-close/,
         'Actualizar y Limpiar quedan junto al título');
     assert.doesNotMatch(html, /mbia-wa-head[\s\S]*mbia-wa-refresh/,
         'Actualizar ya no ocupa la fila de WhatsApp');
     assert.match(html, /id="mbia-wa-count"[^>]*hidden/, 'el contador de chats no ocupa una línea');
-    assert.match(html, /id="mbia-wa-interpretar"[^>]*>Interpretar</, 'hay un Interpretar debajo de WhatsApp');
+    assert.doesNotMatch(html, /id="mbia-wa-interpretar"/, 'no hay botón suelto debajo de WhatsApp');
     f.ia.open();
     await f.settle();
     assert.equal(f.nodes.get('mbia-wa-refresh').hidden, false);
-    assert.equal(f.nodes.get('mbia-wa-actions').hidden, false, 'el botón aparece cuando hay WhatsApp');
-    f.nodes.get('mbia-input').value = 'Una muzza grande';
-    f.nodes.get('mbia-wa-interpretar').emit('click');
-    await f.settle();
-    assert.equal(f.calls.ia.length, 1, 'interpreta igual que el botón principal');
+    assert.doesNotMatch(f.nodes.get('mbia-wa-list').innerHTML, /data-mbia-wa-interpretar-conv/,
+        'el TPV conserva solo Usar datos');
     f.nodes.get('mbia-tab-asistente').emit('click');
     assert.equal(f.nodes.get('mbia-wa-refresh').hidden, true, 'Actualizar no ocupa el encabezado del Asistente');
     f.nodes.get('mbia-tab-manual').emit('click');
     assert.equal(f.nodes.get('mbia-wa-refresh').hidden, false);
+});
+
+test('extensión: cada chat trae Usar datos e Interpretar propio', async () => {
+    const sim = createInboxSim();
+    sim.addConversation('595981123456', {
+        nombre: 'Ana Pérez',
+        mensajes: [frontMessage('m1', 'cliente', 'Quiero una muzza grande', { fechaMs: 1766300001000 })],
+    });
+    const f = frontendFixture({ inbox: sim, search: '?mbia_side_panel=1&mbia_api_panel=1' });
+    assert.doesNotMatch(f.nodes.get('mbia-modal').innerHTML, /id="mbia-wa-interpretar"/,
+        'sin Interpretar suelto en el panel');
+    f.ia.open();
+    await f.settle();
+    const list = f.nodes.get('mbia-wa-list');
+    assert.match(list.innerHTML, /data-mbia-wa-use-conv="595981123456"/);
+    assert.match(list.innerHTML, /data-mbia-wa-interpretar-conv="595981123456"/,
+        'Interpretar vive en cada chat');
+    await list.emit('click', { target: { closest: selector => selector === '[data-mbia-wa-interpretar-conv]'
+        ? { dataset: { mbiaWaInterpretarConv: '595981123456' }, disabled: false } : null } });
+    await f.settle(10);
+    assert.match(f.nodes.get('mbia-input').value, /muzza/);
+    assert.equal(f.calls.ia.length, 1, 'interpreta directo al tocar el chat');
+    assert.equal(f.saves, 0);
 });
 
 test('extensión: solo IA manual, sin pestañas ni asistente de automatizaciones', async () => {

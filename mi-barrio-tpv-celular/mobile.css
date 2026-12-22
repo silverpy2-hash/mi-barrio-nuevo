@@ -970,8 +970,8 @@ body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-count { font-size: 10px;
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal #mbia-wa-refresh { min-height: 28px; padding: 3px 6px; font-size: 11px; }
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-head #mbia-wa-refresh { color: white; background: transparent; border-color: #ffffff70; }
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-status[data-tone=""] { display: none; }
-/* Three complete 68px rows + two 6px gaps; more contacts scroll inside. */
-body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-list { min-height: 240px; max-height: 260px; }
+/* Four complete 68px rows + three 6px gaps; more contacts scroll inside. */
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-list { min-height: 290px; max-height: 290px; }
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-item {
   box-sizing: border-box;
   height: 68px;
@@ -995,7 +995,8 @@ body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-item-top strong {
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-item-top em { font-size: 10px; }
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-item-preview { font-size: 11px; line-height: 14px; }
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-item-meta { flex-wrap: nowrap; gap: 3px; font-size: 10px; line-height: 13px; }
-body.tpv-mobile-ui.mbia-side-panel #mbia-modal [data-mbia-wa-use-conv] { min-height: 26px; padding: 3px 5px; font-size: 10px; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal [data-mbia-wa-use-conv],
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal [data-mbia-wa-interpretar-conv] { min-height: 26px; padding: 3px 5px; font-size: 10px; }
 body.mbia-side-panel #mbia-side-session {
   position: fixed; bottom: 0; left: 0; right: 0; z-index: 100;
   padding: 5px 10px; text-align: right; background: var(--tpv-ivory);
@@ -1563,14 +1564,19 @@ body.tpv-mobile-ui #mbia-modal #mbia-wa-count {
   display: none;
 }
 
-body.tpv-mobile-ui #mbia-modal .mbia-wa-actions {
+/* Acciones por chat: Usar datos e Interpretar, uno debajo del otro. */
+body.tpv-mobile-ui #mbia-modal .mbia-wa-actions-col {
   display: flex;
-  margin: -4px 0 10px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
 }
 
-body.tpv-mobile-ui #mbia-modal .mbia-wa-actions .mbia-btn {
-  flex: 1;
-  min-height: 40px;
+body.tpv-mobile-ui #mbia-modal .mbia-wa-actions-col .mbia-btn {
+  min-height: 26px;
+  padding: 3px 7px;
+  font-size: 10.5px;
+  white-space: nowrap;
 }
 
 body.tpv-mobile-ui #mbia-modal .mbia-wa-count {
