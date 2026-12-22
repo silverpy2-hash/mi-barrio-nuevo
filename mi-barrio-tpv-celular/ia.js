@@ -305,6 +305,17 @@ export function guardarWhatsappGuardado(storage, conversacionId, mensajeIds, now
     guardarMapaWhatsapp(storage, IA_WA_GUARDADOS_KEY, map);
 }
 
+// Al eliminar un chat, los mensajes ya guardados de esa conversación dejan de
+// existir: se olvida el registro local para que no bloquee mensajes nuevos.
+export function olvidarWhatsappGuardado(storage, conversacionId) {
+    const id = String(conversacionId || '').trim();
+    if (!WA_CONV_ID.test(id)) return;
+    const map = leerGuardadosWhatsapp(storage);
+    if (!map[id]) return;
+    delete map[id];
+    guardarMapaWhatsapp(storage, IA_WA_GUARDADOS_KEY, map);
+}
+
 export function leerMarcasPendientesWhatsapp(storage) {
     const raw = leerMapaWhatsapp(storage, IA_WA_MARCAS_KEY);
     const result = {};
@@ -925,6 +936,7 @@ export function createMiBarrioIA(context = {}) {
     let whatsappRevision = 0;
     let atencionRevision = 0;
     const cambiandoIA = new Set();
+    const eliminandoChats = new Set();
     const whatsapp = {
         lista: [],
         cargandoLista: false,
@@ -1216,6 +1228,7 @@ export function createMiBarrioIA(context = {}) {
                 `<div class="mbia-auto-row-actions">` +
                 (item.iaPedidoListo ? `<button type="button" class="mbia-btn mbia-btn-primary mbia-btn-small" data-mbia-asistente-pedido="${esc(item.iaPedidoListo)}">Revisar pedido</button>` : `<button type="button" class="mbia-btn mbia-btn-ghost mbia-btn-small" data-mbia-asistente-detalle="${esc(id)}">Ver atención</button>`) +
                 (item.iaActiva === true && tienePendiente ? `<button type="button" class="mbia-btn mbia-btn-ghost mbia-btn-small" data-mbia-asistente-reiniciar="${esc(id)}" title="Descarta borradores pendientes, limpia la cola y renueva el contexto sin apagar la IA">Reiniciar IA</button>` : '') +
+                `<button type="button" class="mbia-btn mbia-btn-ghost mbia-btn-small" data-mbia-asistente-eliminar="${esc(id)}" ${eliminandoChats.has(id) ? 'disabled' : ''} title="Elimina de Mi Barrio IA todo el historial y los pendientes de este chat. WhatsApp no se modifica.">Eliminar</button>` +
                 `<button type="button" class="mbia-btn mbia-btn-ghost mbia-btn-small" data-mbia-asistente-chat="${esc(id)}">Chat manual ↗</button></div></article>`;
         }).join('') : `<div class="mbia-auto-list-empty"><strong>${whatsapp.cargandoLista ? 'Cargando conversaciones…' : query || asistenteFiltro !== 'todas' ? 'Sin coincidencias' : 'Tu bandeja está al día'}</strong><p>${query || asistenteFiltro !== 'todas' ? 'Probá otro filtro o búsqueda.' : 'Los mensajes nuevos de WhatsApp aparecerán acá.'}</p></div>`;
     }
@@ -1959,14 +1972,16 @@ export function createMiBarrioIA(context = {}) {
                     const nombre = String(item && item.nombre || 'Cliente');
                     const telefono = String(item && item.telefono || ('+' + id));
                     const pend = Number(item && item.pendientes) || 0;
+                    const bloqueado = state.loading || state.confirming || state.revalidando ||
+                        state.editandoFormulario || whatsapp.cargandoLista || whatsapp.cargandoChat;
                     return `<div class="mbia-wa-item"><button type="button" class="mbia-wa-open" data-mbia-wa-conv="${esc(id)}">` +
                         `<span class="mbia-wa-item-top"><strong>${esc(nombre)}</strong><em>${esc(telefono)}</em></span>` +
                         `<span class="mbia-wa-item-preview">${esc(String(item && item.ultimoMensaje || '[Mensaje]'))}</span>` +
                         `<span class="mbia-wa-item-meta">${pend ? `<b>${pend} pendiente${pend === 1 ? '' : 's'}</b>` : '<b>Sin pendientes</b>'}` +
                         `<span>${esc(formatoFechaWhatsapp(item && item.ultimoFecha))}</span></span></button>` +
                         `<div class="mbia-wa-actions-col">` +
-                        `<button type="button" class="mbia-btn mbia-btn-primary mbia-btn-small" data-mbia-wa-use-conv="${esc(id)}" ${!pend || state.loading || state.confirming || state.revalidando || state.editandoFormulario || whatsapp.cargandoLista || whatsapp.cargandoChat ? 'disabled' : ''}>Usar datos</button>` +
-                        (soloManual ? `<button type="button" class="mbia-btn mbia-btn-ghost mbia-btn-small" data-mbia-wa-interpretar-conv="${esc(id)}" ${!pend || state.loading || state.confirming || state.revalidando || state.editandoFormulario || whatsapp.cargandoLista || whatsapp.cargandoChat ? 'disabled' : ''}>Interpretar</button>` : '') +
+                        (soloManual ? `<button type="button" class="mbia-btn mbia-btn-primary mbia-btn-small" data-mbia-wa-interpretar-conv="${esc(id)}" ${!pend || bloqueado ? 'disabled' : ''}>Interpretar</button>` : '') +
+                        `<button type="button" class="mbia-btn mbia-btn-ghost mbia-btn-small" data-mbia-wa-eliminar-conv="${esc(id)}" ${bloqueado || eliminandoChats.has(id) ? 'disabled' : ''} title="Eliminar este chat de Mi Barrio IA (WhatsApp no se modifica)">Eliminar</button>` +
                         `</div></div>`;
                 }).join('');
             } else {
@@ -2166,6 +2181,50 @@ export function createMiBarrioIA(context = {}) {
         setWaStatus('', 'none');
         renderWhatsapp();
         void refrescarWhatsapp();
+    }
+
+    const ELIMINAR_CHAT_AVISO = '¿Eliminar este chat de Mi Barrio IA?\n\n' +
+        'Se borra de nuestra IA todo el historial, el pedido pendiente y los borradores de este cliente.\n' +
+        'WhatsApp no se modifica.\n\n' +
+        'Si el cliente vuelve a escribir, el asistente lo toma como un pedido nuevo, sin historial.';
+
+    // Elimina SOLO lo que guardó Mi Barrio IA (nunca WhatsApp) para que el chat
+    // no se acumule y una conversación nueva empiece sin historial ni pendientes.
+    async function eliminarConversacionWhatsapp(conversacionId) {
+        if (!inboxEndpoint) return false;
+        const id = String(conversacionId || '').trim();
+        if (!WA_CONV_ID.test(id) || eliminandoChats.has(id)) return false;
+        if (whatsapp.cargandoLista || whatsapp.cargandoChat) return false;
+        if (typeof win.confirm === 'function' && !win.confirm(ELIMINAR_CHAT_AVISO)) return false;
+        eliminandoChats.add(id);
+        renderWhatsapp();
+        try {
+            await llamarInbox({ accion: 'eliminar', conversacionId: id }, { timeoutMs: 45000 });
+            whatsapp.lista = whatsapp.lista.filter(item => !item || String(item.id) !== id);
+            if (whatsapp.viendo && whatsapp.viendo.id === id) whatsapp.viendo = null;
+            if (whatsapp.contexto && whatsapp.contexto.conversacionId === id) {
+                whatsapp.contexto = null;
+                if (input.dataset) delete input.dataset.mbiaOrigen;
+                setStatus('El chat eliminado ya no está vinculado: el texto que quedó se interpreta como pedido manual.', 'warn');
+            }
+            if (state.whatsappPedido && state.whatsappPedido.conversacionId === id) state.whatsappPedido = null;
+            if (state.atencionSugerencia && state.atencionSugerencia.conversacionId === id) state.atencionSugerencia = null;
+            if (asistenteConversacionId === id) asistenteConversacionId = null;
+            olvidarWhatsappGuardado(storage, id);
+            quitarMarcaPendienteWhatsapp(storage, id);
+            if (!soloManual) await cargarAtencion({ silencioso: true });
+            await refrescarWhatsapp();
+            setWaStatus('Chat eliminado de Mi Barrio IA. WhatsApp quedó igual: si el cliente vuelve a escribir, empieza de cero.', 'ok');
+            renderWhatsapp();
+            return true;
+        } catch (e) {
+            setWaStatus(e && e.message ? e.message : 'No se pudo eliminar el chat.', 'error');
+            renderWhatsapp();
+            return false;
+        } finally {
+            eliminandoChats.delete(id);
+            renderWhatsapp();
+        }
     }
 
     function usarConversacionWhatsappIA() {
@@ -2962,20 +3021,20 @@ export function createMiBarrioIA(context = {}) {
         waBack.addEventListener('click', volverListaWhatsapp);
         waList.addEventListener('click', (event) => {
             if (whatsapp.cargandoLista || whatsapp.cargandoChat) return;
+            const eliminar = event.target && event.target.closest ? event.target.closest('[data-mbia-wa-eliminar-conv]') : null;
+            if (eliminar) {
+                if (eliminar.disabled) return;
+                return eliminarConversacionWhatsapp(eliminar.dataset && eliminar.dataset.mbiaWaEliminarConv);
+            }
             const directo = event.target && event.target.closest ? event.target.closest('[data-mbia-wa-interpretar-conv]') : null;
             if (directo) {
                 if (directo.disabled) return;
                 const id = directo.dataset && directo.dataset.mbiaWaInterpretarConv;
                 return abrirConversacionWhatsapp(id, true).then(() => {
-                    // Usar datos ya cargó la conversación en el campo; interpretar
-                    // directo evita el paso extra solo cuando hay algo para enviar.
+                    // Cargar la conversación ya deja el texto en el campo;
+                    // interpretar directo evita el paso extra solo cuando hay algo para enviar.
                     if (input.value.trim() || state.images.length) interpretar();
                 });
-            }
-            const quick = event.target && event.target.closest ? event.target.closest('[data-mbia-wa-use-conv]') : null;
-            if (quick) {
-                if (quick.disabled) return;
-                return abrirConversacionWhatsapp(quick.dataset && quick.dataset.mbiaWaUseConv, true);
             }
             const button = event.target && event.target.closest ? event.target.closest('[data-mbia-wa-conv]') : null;
             if (!button) return;
@@ -3034,6 +3093,14 @@ export function createMiBarrioIA(context = {}) {
                 } finally {
                     reiniciar.disabled = false;
                 }
+                return;
+            }
+            const eliminarChat = event.target.closest?.('[data-mbia-asistente-eliminar]');
+            if (eliminarChat) {
+                eliminarChat.disabled = true;
+                const eliminado = await eliminarConversacionWhatsapp(eliminarChat.dataset.mbiaAsistenteEliminar);
+                if (eliminado) renderAsistente();
+                else eliminarChat.disabled = false;
                 return;
             }
         });

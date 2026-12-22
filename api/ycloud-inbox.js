@@ -12,6 +12,9 @@
  *   marcar    -> mark ONLY the listed pending messages as processed (transaction)
  *   reclamar  -> reserve a message set before guardarNuevo() to prevent duplicate orders
  *   liberar   -> release a reservation when guardarNuevo() fails
+ *   eliminar  -> delete from Mi Barrio IA every stored message, claim, draft and
+ *                suggestion of one customer. WhatsApp is never touched: the next
+ *                inbound message starts a brand new conversation.
  *
  * Supervised AI attention (all require the TPV admin token):
  *   atencion_listar            -> config, monthly consumption, suggestions and web orders
@@ -24,8 +27,11 @@
  *   atencion_reiniciar         -> discard pending drafts, clear queue, renew generation, mark context closed
  */
 
+const crypto = require('node:crypto');
+
 const atencion = require('../server/atencion-ia.js');
 const automatica = require('../server/atencion-automatica.js');
+const { COLA } = require('../server/atencion-cola.js');
 
 const {
     CONVERSATIONS,
@@ -301,6 +307,106 @@ async function liberar(fb, fetchFn, body) {
     return { status: 200, body: { ok: true } };
 }
 
+const DELETE_BATCH = 250;
+const DELETE_ROUNDS = 24;
+
+// Firestore commits are capped, so a conversation with a long history is
+// purged in pages until the subcollection is empty.
+async function purgarColeccion(fb, fetchFn, parentPath, collectionId) {
+    let total = 0;
+    for (let round = 0; round < DELETE_ROUNDS; round++) {
+        const docs = await runQuery(fb, parentPath, {
+            from: [{ collectionId }],
+            limit: DELETE_BATCH,
+        }, { fetchFn });
+        if (!docs.length) break;
+        await commit(fb, docs.map(doc => deleteWrite(fb, `${parentPath}/${collectionId}/${doc.id}`)), { fetchFn });
+        total += docs.length;
+        if (docs.length < DELETE_BATCH) break;
+    }
+    return total;
+}
+
+async function eliminar(fb, fetchFn, body) {
+    const id = conversationId(body.conversacionId);
+    if (!id) return { status: 400, body: { ok: false, error: 'Conversación inválida.' } };
+
+    const conversation = await getDocument(fb, `${CONVERSATIONS}/${id}`, { fetchFn });
+    const sugerencias = await runQuery(fb, '', {
+        from: [{ collectionId: atencion.SUGGESTIONS }],
+        where: { fieldFilter: { field: { fieldPath: 'conversacionId' }, op: 'EQUAL', value: { stringValue: id } } },
+    }, { fetchFn });
+    if (sugerencias.some(item => item.estado === 'procesando')) {
+        return {
+            status: 409,
+            body: {
+                ok: false,
+                code: 'sugerencia_procesando',
+                error: 'El asistente está procesando este chat. Esperá unos segundos y volvé a intentar.',
+            },
+        };
+    }
+    for (const item of sugerencias) {
+        const lock = await getDocument(fb, `${atencion.ENVIOS}/${item.id}`, { fetchFn });
+        if (lock) {
+            return {
+                status: 409,
+                body: {
+                    ok: false,
+                    code: 'envio_en_curso',
+                    error: 'Hay un envío en curso en este chat. Esperá a que termine y volvé a intentar.',
+                },
+            };
+        }
+    }
+
+    const mensajes = await purgarColeccion(fb, fetchFn, `${CONVERSATIONS}/${id}`, MESSAGES);
+    await purgarColeccion(fb, fetchFn, `${CONVERSATIONS}/${id}`, CLAIMS);
+    for (let i = 0; i < sugerencias.length; i += DELETE_BATCH) {
+        await commit(fb, sugerencias
+            .slice(i, i + DELETE_BATCH)
+            .map(item => deleteWrite(fb, `${atencion.SUGGESTIONS}/${item.id}`)), { fetchFn });
+    }
+    await commit(fb, [
+        deleteWrite(fb, `${CONVERSATIONS}/${id}`),
+        deleteWrite(fb, `${COLA}/${id}`),
+    ], { fetchFn });
+
+    // Si el cliente tenía el asistente activado se conserva SOLO ese interruptor,
+    // con contexto nuevo: el chat no aparece en las pestañas (sin ultimoFechaMs)
+    // y el próximo mensaje se atiende como pedido nuevo, sin historial anterior.
+    const asistenteActivo = !!(conversation && conversation.iaActiva === true);
+    if (asistenteActivo) {
+        const sello = Date.now();
+        const campos = {
+            clienteTelefono: cleanText(String(conversation.clienteTelefono || ''), 30) || ('+' + id),
+            ...(cleanText(String(conversation.clienteNombre || ''), 120)
+                ? { clienteNombre: cleanText(String(conversation.clienteNombre), 120) } : {}),
+            iaActiva: true,
+            iaGeneracion: crypto.randomUUID(),
+            iaDesde: sello,
+            iaReiniciadoEn: sello,
+            iaActualizadaEn: sello,
+            iaEstado: 'reiniciado',
+        };
+        await commit(fb, [
+            updateWrite(fb, `${CONVERSATIONS}/${id}`, campos, { mask: Object.keys(campos) }),
+            updateWrite(fb, `${COLA}/${id}`, { activa: true, pendiente: false }, { mask: ['activa', 'pendiente'] }),
+        ], { fetchFn });
+    }
+
+    return {
+        status: 200,
+        body: {
+            ok: true,
+            conversacionId: id,
+            mensajes,
+            sugerencias: sugerencias.length,
+            iaActiva: asistenteActivo,
+        },
+    };
+}
+
 async function handler(req, res) {
     if (req && req.method === 'OPTIONS') {
         if (!applyCors(req, res)) return json(res, 403, { ok: false, error: 'Origen no permitido.' });
@@ -345,6 +451,7 @@ async function handler(req, res) {
         else if (accion === 'marcar') result = await marcar(fb, fetchFn, body);
         else if (accion === 'reclamar') result = await reclamar(fb, fetchFn, body);
         else if (accion === 'liberar') result = await liberar(fb, fetchFn, body);
+        else if (accion === 'eliminar') result = await eliminar(fb, fetchFn, body);
         else if (accion === 'atencion_listar') result = await atencion.listar(fb, fetchFn);
         else if (accion === 'atencion_conversacion') result = await atencion.guardarConversacionIA(fb, fetchFn, body);
         else if (accion === 'atencion_auto_turno') result = { status: 200, body: { ok: true,
@@ -382,6 +489,7 @@ module.exports._test = {
     marcar,
     reclamar,
     liberar,
+    eliminar,
     summaryConversation,
     storedMessage,
     atencion,

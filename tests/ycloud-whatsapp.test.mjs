@@ -14,6 +14,7 @@ import {
     mapaDeMensajeWhatsapp,
     leerGuardadosWhatsapp,
     guardarWhatsappGuardado,
+    olvidarWhatsappGuardado,
     leerMarcasPendientesWhatsapp,
     guardarMarcaPendienteWhatsapp,
     quitarMarcaPendienteWhatsapp,
@@ -28,7 +29,7 @@ import workerModule from '../server/atencion-automatica.js';
 import colaModule from '../server/atencion-cola.js';
 
 const { verifySignature, processWebhook } = webhookModule._test;
-const { listar, leer, marcar, reclamar, liberar, claimIdFor } = inboxHandler._test;
+const { listar, leer, marcar, reclamar, liberar, eliminar, claimIdFor } = inboxHandler._test;
 const {
     CONFIG_PATH: ATENCION_CONFIG_PATH,
     SUGGESTIONS: ATENCION_SUGGESTIONS,
@@ -196,6 +197,8 @@ function createFakeFirestore() {
             }
             const orderBy = Array.isArray(query.orderBy) ? query.orderBy[0] : null;
             if (orderBy) {
+                // Firestore deja fuera del índice los documentos sin el campo ordenado.
+                rows = rows.filter(row => row.decoded[orderBy.field.fieldPath] !== undefined);
                 const direction = orderBy.direction === 'DESCENDING' ? -1 : 1;
                 rows.sort((a, b) => (Number(a.decoded[orderBy.field.fieldPath]) - Number(b.decoded[orderBy.field.fieldPath])) * direction);
             }
@@ -747,6 +750,114 @@ test('inbox claims prevent duplicate orders and can be released when saving fail
     assert.equal(missingConflict.body.code, 'ya_procesado');
 
     assert.equal((await reclamar(fb, fetchFn, { conversacionId: '595981123456', mensajeIds: [] })).status, 400);
+});
+
+test('bandeja: eliminar borra de Mi Barrio IA historial, reclamos, cola y sugerencias sin tocar otros chats', async () => {
+    const store = createFakeFirestore();
+    const id = '595981123456';
+    const otro = '595989999999';
+    seedConversation(store, id, {
+        mensajes: [storedText('e1', 'Quiero una muzza', 1000), storedText('e2', 'Y una chica', 2000)],
+    });
+    seedConversation(store, otro, { nombre: 'Bruno', mensajes: [storedText('o1', 'Otro cliente', 3000)] });
+    store.seed(`${colaModule.COLA}/${id}`, { conversacionId: id, pendiente: true, revision: 'r1' });
+    store.seed(`${CONVERSATIONS}/${id}/${CLAIMS}/claim-1`, { conversacionId: id, estado: 'reclamado' });
+    const sugerenciaA = 'a'.repeat(64);
+    const sugerenciaB = 'b'.repeat(64);
+    seedSuggestion(store, sugerenciaA, { conversacionId: id });
+    seedSuggestion(store, sugerenciaB, { conversacionId: otro });
+    const fb = firebaseConfig(TEST_ENV);
+    const fetchFn = makeBackendFetch(store);
+
+    const deleted = await eliminar(fb, fetchFn, { conversacionId: id });
+    assert.equal(deleted.status, 200);
+    assert.equal(deleted.body.ok, true);
+    assert.equal(deleted.body.mensajes, 2);
+    assert.equal(deleted.body.sugerencias, 1);
+    assert.equal(store.read(`${CONVERSATIONS}/${id}`), null, 'el chat desaparece de la bandeja');
+    assert.equal(store.read(`${CONVERSATIONS}/${id}/${MESSAGES}/e1`), null);
+    assert.equal(store.read(`${CONVERSATIONS}/${id}/${MESSAGES}/e2`), null);
+    assert.equal(store.read(`${CONVERSATIONS}/${id}/${CLAIMS}/claim-1`), null);
+    assert.equal(store.read(`${colaModule.COLA}/${id}`), null, 'no queda trabajo encolado');
+    assert.equal(store.read(`${ATENCION_SUGGESTIONS}/${sugerenciaA}`), null, 'se borra también de automatizaciones');
+    assert.ok(store.read(`${CONVERSATIONS}/${otro}`), 'los demás chats siguen intactos');
+    assert.ok(store.read(`${ATENCION_SUGGESTIONS}/${sugerenciaB}`), 'las demás sugerencias siguen intactas');
+    assert.deepEqual((await listar(fb, fetchFn)).body.conversaciones.map(item => item.id), [otro]);
+
+    const repetido = await eliminar(fb, fetchFn, { conversacionId: id });
+    assert.equal(repetido.status, 200, 'borrar dos veces no rompe la bandeja');
+    assert.equal((await eliminar(fb, fetchFn, { conversacionId: 'invalida' })).status, 400);
+});
+
+test('bandeja: eliminar conserva el interruptor del asistente y el chat vuelve como nuevo', async () => {
+    const store = createFakeFirestore();
+    const id = '595981123456';
+    seedConversation(store, id, { mensajes: [storedText('e1', 'Pedido viejo', 1000)] });
+    store.seed(`${CONVERSATIONS}/${id}`, {
+        clienteTelefono: '+' + id, clienteNombre: 'Ana Pérez',
+        pendientes: 1, totalMensajes: 1, ultimoMensaje: 'Pedido viejo', ultimoFechaMs: 1000,
+        iaActiva: true, iaGeneracion: 'gen-vieja', iaDesde: 1,
+        iaPedidoListo: 'a'.repeat(64), iaEstado: 'pedido_listo',
+    });
+    store.seed(`${colaModule.COLA}/${id}`, { conversacionId: id, pendiente: true, activa: true, revision: 'r1' });
+    const fb = firebaseConfig(TEST_ENV);
+    const fetchFn = makeBackendFetch(store);
+
+    const deleted = await eliminar(fb, fetchFn, { conversacionId: id });
+    assert.equal(deleted.status, 200);
+    assert.equal(deleted.body.iaActiva, true);
+    const conv = store.read(`${CONVERSATIONS}/${id}`);
+    assert.ok(conv, 'queda solo el interruptor del asistente');
+    assert.equal(conv.iaActiva, true, 'el asistente sigue activado para ese cliente');
+    assert.equal(conv.iaPedidoListo, undefined, 'sin pedido pendiente');
+    assert.equal(conv.ultimoFechaMs, undefined, 'sin resumen: no ocupa las pestañas');
+    assert.equal(conv.pendientes, undefined);
+    assert.notEqual(conv.iaGeneracion, 'gen-vieja', 'generación nueva');
+    assert.equal(conv.iaReiniciadoEn, conv.iaDesde);
+    assert.ok(conv.iaReiniciadoEn > 0, 'corte duro para mensajes atrasados');
+    assert.equal(store.read(`${CONVERSATIONS}/${id}/${MESSAGES}/e1`), null);
+    assert.deepEqual(store.read(`${colaModule.COLA}/${id}`), { activa: true, pendiente: false });
+    assert.deepEqual((await listar(fb, fetchFn)).body.conversaciones, [], 'el chat ya no ocupa la bandeja');
+
+    const nowMs = Date.now();
+    const received = await postWebhook(store, inboundPayload({
+        wamid: 'nuevo-1',
+        sendTime: new Date(nowMs).toISOString(),
+        message: { text: { body: 'Hola, quiero una muzza nueva' } },
+    }), { store, nowMs });
+    assert.equal(received.status, 200);
+    const after = store.read(`${CONVERSATIONS}/${id}`);
+    assert.equal(after.totalMensajes, 1, 'empieza de cero, sin historial anterior');
+    assert.equal(after.pendientes, 1);
+    assert.equal(after.iaActiva, true, 'sigue activado sin volver a prenderlo');
+    assert.equal(store.read(`${CONVERSATIONS}/${id}/${MESSAGES}/${sha256Hex('nuevo-1')}`).contenido,
+        'Hola, quiero una muzza nueva');
+    assert.equal(store.read(`${colaModule.COLA}/${id}`).activa, true, 'el turno automático sigue habilitado');
+    assert.equal(store.read(`${colaModule.COLA}/${id}`).pendiente, true, 'queda trabajo para el turno');
+    assert.deepEqual((await listar(fb, fetchFn)).body.conversaciones.map(item => item.id), [id],
+        'el chat reaparece recién con el mensaje nuevo');
+});
+
+test('bandeja: eliminar espera si el asistente está procesando o hay un envío en curso', async () => {
+    const store = createFakeFirestore();
+    const id = '595981123456';
+    seedConversation(store, id, { mensajes: [storedText('e1', 'Quiero una muzza', 1000)] });
+    const enProceso = 'c'.repeat(64);
+    seedSuggestion(store, enProceso, { conversacionId: id, estado: 'procesando' });
+    const fb = firebaseConfig(TEST_ENV);
+    const fetchFn = makeBackendFetch(store);
+
+    const ocupado = await eliminar(fb, fetchFn, { conversacionId: id });
+    assert.equal(ocupado.status, 409);
+    assert.equal(ocupado.body.code, 'sugerencia_procesando');
+    assert.ok(store.read(`${CONVERSATIONS}/${id}`), 'no borra nada mientras procesa');
+
+    store.seed(`${ATENCION_SUGGESTIONS}/${enProceso}`, { conversacionId: id, estado: 'pendiente' });
+    store.seed(`${ATENCION_ENVIOS}/${enProceso}`, { sugerenciaId: enProceso, creadoEn: 1 });
+    const enviando = await eliminar(fb, fetchFn, { conversacionId: id });
+    assert.equal(enviando.status, 409);
+    assert.equal(enviando.body.code, 'envio_en_curso');
+    assert.ok(store.read(`${CONVERSATIONS}/${id}`), 'conserva el chat hasta que termine el envío');
 });
 
 test('inbox endpoint enforces admin auth, CORS and configuration', async () => {
@@ -2484,6 +2595,11 @@ test('WhatsApp local storage helpers validate ids, merge marks and survive stora
     assert.ok(leerGuardadosWhatsapp(storage)['595981123456'].actualizado > 0);
     guardarWhatsappGuardado(storage, 'abc', ['m9']);
     assert.equal(leerGuardadosWhatsapp(storage).abc, undefined);
+    olvidarWhatsappGuardado(storage, '595981123456');
+    assert.equal(leerGuardadosWhatsapp(storage)['595981123456'], undefined,
+        'al eliminar el chat se olvidan los mensajes ya guardados');
+    olvidarWhatsappGuardado(storage, '../evil');
+    olvidarWhatsappGuardado(storage, '595981123456');
 
     guardarMarcaPendienteWhatsapp(storage, '595981123456', ['m1', 'm2']);
     assert.deepEqual(leerMarcasPendientesWhatsapp(storage)['595981123456'].ids, ['m1', 'm2']);
@@ -2680,6 +2796,21 @@ function createInboxSim() {
                 const claimId = body.reclamoId || localClaimId(body.mensajeIds || []);
                 claims.delete(body.conversacionId + '|' + claimId);
                 return { status: 200, body: { ok: true } };
+            }
+            if (body.accion === 'eliminar') {
+                const conv = conversations.get(body.conversacionId);
+                const mensajes = conv ? conv.mensajes.length : 0;
+                conversations.delete(body.conversacionId);
+                for (const [key, claim] of claims) {
+                    if (claim.conversacionId === body.conversacionId) claims.delete(key);
+                }
+                let sugerencias = 0;
+                for (const [sugerenciaId, sugerencia] of sim.atencionSugerencias) {
+                    if (sugerencia.conversacionId !== body.conversacionId) continue;
+                    sim.atencionSugerencias.delete(sugerenciaId);
+                    sugerencias++;
+                }
+                return { status: 200, body: { ok: true, conversacionId: body.conversacionId, mensajes, sugerencias } };
             }
             if (body.accion === 'atencion_listar') {
                 return {
@@ -2991,14 +3122,17 @@ test('manual: Limpiar y Actualizar van en el encabezado y el contador no ocupa u
     f.nodes.get('mbia-clear').emit('click');
     assert.equal(f.nodes.get('mbia-input').value, '', 'Limpiar borra la interpretación');
     assert.doesNotMatch(f.nodes.get('mbia-wa-list').innerHTML, /data-mbia-wa-interpretar-conv/,
-        'el TPV conserva solo Usar datos');
+        'el TPV no trae Interpretar por chat');
+    assert.match(f.nodes.get('mbia-wa-list').innerHTML, /data-mbia-wa-eliminar-conv="595981123456"/,
+        'Eliminar reemplaza a Usar datos');
+    assert.doesNotMatch(f.nodes.get('mbia-wa-list').innerHTML, /data-mbia-wa-use-conv/);
     f.nodes.get('mbia-tab-asistente').emit('click');
     assert.equal(f.nodes.get('mbia-wa-refresh').hidden, true, 'Actualizar no ocupa el encabezado del Asistente');
     f.nodes.get('mbia-tab-manual').emit('click');
     assert.equal(f.nodes.get('mbia-wa-refresh').hidden, false);
 });
 
-test('extensión: cada chat trae Usar datos e Interpretar propio', async () => {
+test('extensión: cada chat trae Interpretar y Eliminar propios', async () => {
     const sim = createInboxSim();
     sim.addConversation('595981123456', {
         nombre: 'Ana Pérez',
@@ -3010,9 +3144,11 @@ test('extensión: cada chat trae Usar datos e Interpretar propio', async () => {
     f.ia.open();
     await f.settle();
     const list = f.nodes.get('mbia-wa-list');
-    assert.match(list.innerHTML, /data-mbia-wa-use-conv="595981123456"/);
+    assert.match(list.innerHTML, /data-mbia-wa-eliminar-conv="595981123456"/,
+        'Eliminar vive en cada chat');
     assert.match(list.innerHTML, /data-mbia-wa-interpretar-conv="595981123456"/,
         'Interpretar vive en cada chat');
+    assert.doesNotMatch(list.innerHTML, /data-mbia-wa-use-conv/, 'Usar datos ya no está en la lista');
     await list.emit('click', { target: { closest: selector => selector === '[data-mbia-wa-interpretar-conv]'
         ? { dataset: { mbiaWaInterpretarConv: '595981123456' }, disabled: false } : null } });
     await f.settle(10);
@@ -3134,6 +3270,31 @@ test('Asistente: Reiniciar IA descarta el pedido listo sin apagar la conversaci�
     assert.match(f.nodes.get('mbia-asistente-status').textContent, /IA reiniciada/);
 });
 
+test('Asistente: Eliminar borra el chat con todo su historial sin tocar WhatsApp', async () => {
+    const sim = createInboxSim();
+    sim.addConversation('595981111111', { nombre: 'Ana' });
+    sim.addAtencionSugerencia({ id: 'sug-eliminar', conversacionId: '595981111111' });
+    const f = frontendFixture({ inbox: sim });
+    f.ia.open();
+    f.nodes.get('mbia-tab-asistente').emit('click');
+    await f.settle();
+    const list = f.nodes.get('mbia-asistente-list');
+    assert.match(list.innerHTML, /data-mbia-asistente-eliminar="595981111111"/,
+        'cada chat de automatizaciones se puede eliminar');
+    await list.emit('click', { target: {
+        closest: selector => selector === '[data-mbia-asistente-eliminar]'
+            ? { dataset: { mbiaAsistenteEliminar: '595981111111' }, disabled: false } : null,
+    } });
+    await f.settle(10);
+    const pedido = f.calls.inbox.find(call => call.accion === 'eliminar');
+    assert.ok(pedido, 'el botón pide eliminar al servidor');
+    assert.equal(pedido.conversacionId, '595981111111');
+    assert.equal(sim.conversations.has('595981111111'), false, 'el chat desaparece de automatizaciones');
+    assert.equal(sim.atencionSugerencias.has('sug-eliminar'), false, 'también se borran sus sugerencias');
+    assert.doesNotMatch(f.nodes.get('mbia-asistente-list').innerHTML, /data-mbia-asistente-eliminar="595981111111"/);
+    assert.match(f.nodes.get('mbia-wa-status').textContent, /Chat eliminado de Mi Barrio IA/);
+});
+
 test('TPV: siguiente envío a los 100ms y sondeo de cuatro segundos, siempre sin solaparse', async () => {
     const sim = createInboxSim();
     const handle = sim.handle;
@@ -3231,39 +3392,40 @@ test('bandeja oficial: interruptor IA guarda, recarga y revierte visualmente un 
     assert.equal(f.saves, 0);
 });
 
-test('bandeja oficial: Usar datos desde la lista carga sin abrir chat, interpretar ni guardar', async () => {
+test('bandeja oficial: Eliminar desde la lista borra el chat de Mi Barrio IA sin abrir chat, interpretar ni guardar', async () => {
     const sim = createInboxSim();
     sim.addConversation('595981123456', {
         nombre: 'Ana Pérez',
         mensajes: [frontMessage('m1', 'cliente', 'Quiero una muzza grande', { fechaMs: 1766300001000 })],
     });
+    sim.addConversation('595989999999', {
+        nombre: 'Bruno',
+        mensajes: [frontMessage('m9', 'cliente', 'Muzza chica', { fechaMs: 1766300002000 })],
+    });
     const f = frontendFixture({ inbox: sim });
     f.ia.open();
     await f.settle();
-    assert.match(f.nodes.get('mbia-wa-list').innerHTML, /data-mbia-wa-use-conv="595981123456"/);
-    const quickClick = () => f.nodes.get('mbia-wa-list').emit('click', {
-        target: { closest: selector => selector === '[data-mbia-wa-use-conv]'
-            ? { dataset: { mbiaWaUseConv: '595981123456' }, disabled: false } : null },
+    const list = f.nodes.get('mbia-wa-list');
+    assert.match(list.innerHTML, /data-mbia-wa-eliminar-conv="595981123456"/);
+    assert.doesNotMatch(list.innerHTML, /data-mbia-wa-use-conv/, 'Usar datos ya no está en la lista');
+    const eliminarClick = () => list.emit('click', {
+        target: { closest: selector => selector === '[data-mbia-wa-eliminar-conv]'
+            ? { dataset: { mbiaWaEliminarConv: '595981123456' }, disabled: false } : null },
     });
-    await quickClick();
-    assert.equal(f.nodes.get('mbia-wa-list').hidden, false);
-    assert.equal(f.nodes.get('mbia-wa-chat').hidden, true);
-    assert.match(f.nodes.get('mbia-input').value, /Quiero una muzza grande/);
-    assert.equal(f.nodes.get('mbia-input').dataset.mbiaOrigen, 'whatsapp_lab');
-    assert.equal(f.calls.ia.length, 0, 'button only loads data; user still chooses Interpretar');
+    await eliminarClick();
+    await f.settle(10);
+    assert.deepEqual(f.calls.inbox.map(call => call.accion), ['listar', 'eliminar', 'atencion_listar', 'listar'],
+        'elimina y recarga la bandeja manual y las automatizaciones');
+    assert.equal(sim.conversations.has('595981123456'), false, 'el chat se borra de nuestra base');
+    assert.equal(sim.conversations.has('595989999999'), true, 'los demás chats siguen intactos');
+    assert.equal(f.nodes.get('mbia-wa-chat').hidden, true, 'eliminar no abre el chat');
+    assert.equal(f.nodes.get('mbia-input').value, '', 'eliminar no interpreta ni carga datos');
+    assert.equal(f.calls.ia.length, 0);
     assert.equal(f.saves, 0);
-    assert.deepEqual(f.calls.inbox.map(call => call.accion), ['listar', 'leer']);
-    await f.ia.interpretar();
-    assert.equal(f.ia.state.draft.cliente.celular, '595981123456');
-    await f.ia.confirmar();
-    assert.equal(f.saves, 1);
-    assert.match(f.nodes.get('mbia-wa-list').innerHTML, /Ana/);
-    assert.match(f.nodes.get('mbia-wa-list').innerHTML, /Sin pendientes/);
-    assert.match(f.nodes.get('mbia-wa-list').innerHTML, /data-mbia-wa-use-conv="595981123456" disabled/);
-    await quickClick(); // even a forged click on the disabled button cannot reuse processed messages
-    assert.equal(f.nodes.get('mbia-input').value, '');
-    assert.equal(f.calls.ia.length, 1);
-    assert.equal(f.saves, 1);
+    assert.doesNotMatch(list.innerHTML, /Ana Pérez/);
+    assert.match(list.innerHTML, /Bruno/);
+    assert.match(f.nodes.get('mbia-wa-status').textContent, /Chat eliminado de Mi Barrio IA/);
+    assert.match(f.nodes.get('mbia-wa-status').textContent, /WhatsApp quedó igual/);
 });
 
 test('bandeja oficial: lista pendientes, lee chat, interpreta sin guardar, confirma una vez y recibe mensajes nuevos', async () => {
