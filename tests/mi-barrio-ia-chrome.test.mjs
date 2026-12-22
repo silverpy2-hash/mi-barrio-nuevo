@@ -27,23 +27,29 @@ test('manifest keeps only sidePanel permission, with no site access or injection
     }
 });
 
-test('background enables the native panel only on WhatsApp tabs and evaluates every open tab', async () => {
+test('background abre el panel solo en WhatsApp y lo apaga en el resto', async () => {
     const tabs = new Map();
     tabs.set(1, { id: 1, url: 'https://web.whatsapp.com/' });
     tabs.set(2, { id: 2, url: 'https://example.com' });
     tabs.set(3, { id: 3, url: 'https://whatsapp.com/' });
-    const calls = [], options = [], callbacks = [];
+    const calls = [], options = [], callbacks = [], action = { enabled: [], disabled: [] };
     let queries = 0;
     const context = { console, chrome: {
         sidePanel: {
             setOptions: async value => options.push(value),
             setPanelBehavior: async value => calls.push(value),
         },
+        action: {
+            enable: async tabId => action.enabled.push(tabId),
+            disable: async tabId => action.disabled.push(tabId),
+        },
         tabs: {
             get: async tabId => tabs.get(tabId) || null,
             query: async () => { queries++; return [...tabs.values()]; },
             onActivated: { addListener: fn => callbacks.push({ type: 'activated', fn }) },
             onUpdated: { addListener: fn => callbacks.push({ type: 'updated', fn }) },
+            onCreated: { addListener: fn => callbacks.push({ type: 'created', fn }) },
+            onReplaced: { addListener: fn => callbacks.push({ type: 'replaced', fn }) },
         },
         runtime: {
             onInstalled: { addListener: fn => callbacks.push({ type: 'installed', fn }) },
@@ -51,9 +57,13 @@ test('background enables the native panel only on WhatsApp tabs and evaluates ev
         },
     } };
     vm.runInNewContext(read('background.js'), context);
+    await new Promise(resolve => setImmediate(resolve));
     assert.ok(queries >= 1, 'evalúa las pestañas abiertas al cargar el service worker');
     assert.ok(calls.length >= 1);
     assert(calls.every(value => value.openPanelOnActionClick === true));
+    // El panel queda apagado por defecto (sin tabId): ninguna pestaña lo hereda.
+    assert.ok(options.some(value => !('tabId' in value) && value.enabled === false),
+        'el panel se apaga globalmente por defecto');
     const installed = callbacks.find(c => c.type === 'installed')?.fn;
     const startup = callbacks.find(c => c.type === 'startup')?.fn;
     if (installed) await installed();
@@ -61,14 +71,25 @@ test('background enables the native panel only on WhatsApp tabs and evaluates ev
     const activated = callbacks.find(c => c.type === 'activated')?.fn;
     if (activated) await activated({ tabId: 1 });
     if (activated) await activated({ tabId: 2 });
-    const byTab = id => options.filter(o => o.tabId === id).map(o => o.enabled);
+    if (activated) await activated({ tabId: 3 });
+    const perTab = id => options.filter(value => value.tabId === id);
     for (const id of [1, 3]) {
-        assert.ok(byTab(id).length > 0, `evalúa la pestaña ${id}`);
-        assert.ok(byTab(id).every(value => value === true), `la pestaña ${id} habilita el panel`);
+        assert.ok(perTab(id).length > 0, `evalúa la pestaña ${id}`);
+        assert.ok(perTab(id).every(value => value.enabled === true && value.path === 'sidepanel.html'),
+            `la pestaña ${id} habilita el panel`);
     }
-    assert.ok(byTab(2).length > 0, 'evalúa la pestaña ajena');
-    assert.ok(byTab(2).every(value => value === false), 'otras pestañas quedan deshabilitadas');
-    assert(options.every(o => o.path === 'sidepanel.html'));
+    assert.ok(perTab(2).length > 0, 'evalúa la pestaña ajena');
+    assert.ok(perTab(2).every(value => value.enabled === false && value.path === undefined),
+        'otras pestañas quedan sin panel ni ruta');
+    // El icono de la extensión también queda solo en WhatsApp.
+    assert.ok(action.enabled.includes(1) && action.enabled.includes(3));
+    assert.ok(action.disabled.includes(2));
+    assert.equal(action.enabled.includes(2), false);
+    // Una pestaña nueva fuera de WhatsApp arranca deshabilitada.
+    const created = callbacks.find(c => c.type === 'created')?.fn;
+    tabs.set(4, { id: 4, url: 'https://google.com' });
+    if (created) await created({ id: 4, url: 'https://google.com' });
+    assert.ok(perTab(4).every(value => value.enabled === false));
 });
 
 function fixture({ embedded = true, optedIn = true, ancestor = 'chrome-extension://test', lab = false } = {}) {

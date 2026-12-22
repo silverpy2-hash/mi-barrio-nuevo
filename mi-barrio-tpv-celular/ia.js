@@ -1149,17 +1149,28 @@ export function createMiBarrioIA(context = {}) {
     for (const node of [$('mbia-atencion-config-controls'), atencionConsumo, $('mbia-atencion-head'),
         $('mbia-atencion-actions'), atencionPedidos, atencionList]) settingsContent.appendChild(node);
     $('mbia-asistente-review').appendChild(atencionSection);
+    // The extension panel is the manual assistant only. Automation lives in the
+    // TPV, so its markup is detached here instead of merely hidden: the side
+    // panel gains all the vertical space for chats and never renders it.
+    if (soloManual) {
+        $('mbia-mode-tabs')?.remove();
+        asistentePanel?.remove();
+        atencionSection?.remove();
+    }
 
     function seleccionarPestana(name) {
-        state.pestana = name === 'asistente' && !soloManual ? 'asistente' : 'manual';
-        const automatico = state.pestana === 'asistente';
+        const tabManual = $('mbia-tab-manual');
+        const tabAsistente = $('mbia-tab-asistente');
+        // Sin pestañas (panel de la extensión) solo existe la vista manual.
+        const automatico = name === 'asistente' && !soloManual && !!tabAsistente;
+        state.pestana = automatico ? 'asistente' : 'manual';
         if (automatico) modal.classList.add('mbia-automation-view');
         else modal.classList.remove('mbia-automation-view');
         manualPanel.hidden = automatico;
-        asistentePanel.hidden = !automatico;
+        if (asistentePanel) asistentePanel.hidden = !automatico;
         clearButton.hidden = automatico;
-        $('mbia-tab-manual').setAttribute('aria-selected', String(!automatico));
-        $('mbia-tab-asistente').setAttribute('aria-selected', String(automatico));
+        tabManual?.setAttribute('aria-selected', String(!automatico));
+        tabAsistente?.setAttribute('aria-selected', String(automatico));
         $('mbia-title').textContent = automatico ? 'Asistente · Automatizaciones' : '🤖 Mi Barrio IA';
         if (asistenteTimer !== null) win.clearInterval?.(asistenteTimer);
         asistenteTimer = null;
@@ -1174,6 +1185,9 @@ export function createMiBarrioIA(context = {}) {
     }
 
     function renderAsistente() {
+        // En la extensión el bloque se elimina del DOM: no hay nada que pintar.
+        if (soloManual || !asistenteList || !asistentePanel || !asistenteStatus ||
+            !doc.getElementById('mbia-asistente-search')) return;
         asistenteStatus.textContent = whatsapp.status;
         asistenteStatus.dataset.tone = whatsapp.tone === 'none' ? '' : whatsapp.tone;
         const needsReview = item => !!item.iaPedidoListo || item.iaPedidoWebPendiente === true ||
@@ -1427,7 +1441,7 @@ export function createMiBarrioIA(context = {}) {
     }
 
     function actualizarAtencionBusy() {
-        if (!inboxEndpoint || !atencionSection) return;
+        if (!inboxEndpoint || !atencionSection || soloManual) return;
         const busy = atencionBusy();
         const bloqueadoIA = state.loading || state.confirming || state.revalidando || state.editandoFormulario;
         atencionRefresh.disabled = busy;
@@ -1498,7 +1512,7 @@ export function createMiBarrioIA(context = {}) {
     }
 
     function renderAtencion() {
-        if (!inboxEndpoint || !atencionSection) return;
+        if (!inboxEndpoint || !atencionSection || soloManual) return;
         atencionSection.hidden = false;
         const pendientes = atencion.sugerencias.filter(item => item && item.estado === 'pendiente').length;
         const web = atencion.pedidosWeb.length;
@@ -1903,8 +1917,8 @@ export function createMiBarrioIA(context = {}) {
         atencionRevision++;
         asistenteConversacionId = null;
         asistenteFiltro = 'todas';
-        $('mbia-asistente-search').value = '';
-        $('mbia-asistente-empty').innerHTML = asistenteEmptyHtml;
+        if ($('mbia-asistente-search')) $('mbia-asistente-search').value = '';
+        if ($('mbia-asistente-empty')) $('mbia-asistente-empty').innerHTML = asistenteEmptyHtml;
         atencion.cargado = false;
         atencion.config = null;
         atencion.consumo = null;
@@ -2860,16 +2874,18 @@ export function createMiBarrioIA(context = {}) {
     if (Recognition) mic.hidden = false;
 
     fab.addEventListener('click', open);
-    $('mbia-tab-manual').addEventListener('click', () => seleccionarPestana('manual'));
-    $('mbia-mode-tabs').hidden = soloManual;
-    $('mbia-tab-asistente').hidden = !inboxEndpoint || soloManual;
-    $('mbia-tab-asistente').addEventListener('click', () => seleccionarPestana('asistente'));
-    $('mbia-asistente-refresh').addEventListener('click', () => {
+    $('mbia-tab-manual')?.addEventListener('click', () => seleccionarPestana('manual'));
+    const tabAsistenteControl = $('mbia-tab-asistente');
+    if (tabAsistenteControl) {
+        tabAsistenteControl.hidden = !inboxEndpoint;
+        tabAsistenteControl.addEventListener('click', () => seleccionarPestana('asistente'));
+    }
+    $('mbia-asistente-refresh')?.addEventListener('click', () => {
         void refrescarWhatsapp();
         return cargarAtencion({ silencioso: true });
     });
-    $('mbia-asistente-search').addEventListener('input', renderAsistente);
-    asistentePanel.addEventListener('click', event => {
+    $('mbia-asistente-search')?.addEventListener('input', renderAsistente);
+    asistentePanel?.addEventListener('click', event => {
         const filter = event.target.closest?.('[data-mbia-auto-filter]');
         if (!filter) return;
         asistenteFiltro = filter.dataset.mbiaAutoFilter;

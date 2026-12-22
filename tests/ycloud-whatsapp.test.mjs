@@ -2797,7 +2797,8 @@ function frontendFixture(options = {}) {
             setAttribute(name, value) { this.attributes[name] = String(value); },
             getAttribute(name) { return this.attributes[name] ?? null; },
             appendChild(child) { child.parentElement = this; if (child.id) nodes.set(child.id, child); },
-            focus() {}, select() {}, remove() {}, scrollIntoView() {},
+            focus() {}, select() {}, scrollIntoView() {},
+            remove() { this.removed = true; if (this.id) nodes.delete(this.id); },
             classList: {
                 contains: name => classes.has(name),
                 add: name => classes.add(name),
@@ -2822,7 +2823,11 @@ function frontendFixture(options = {}) {
             set: value => {
                 html = String(value);
                 for (const [, id] of html.matchAll(/id="([^"]+)"/g)) {
-                    if (!nodes.has(id)) nodes.set(id, element());
+                    if (!nodes.has(id)) {
+                        const created = element();
+                        created.id = id;
+                        nodes.set(id, created);
+                    }
                 }
             },
         });
@@ -2961,19 +2966,22 @@ test('pestañas: IA manual conserva chat e interpretación y Asistente reúne la
     assert.equal(f.saves, 0);
 });
 
-test('extensión: muestra solo IA manual y nunca inicia turnos automáticos', async () => {
+test('extensión: solo IA manual, sin pestañas ni asistente de automatizaciones', async () => {
     const f = frontendFixture({ search: '?mbia_side_panel=1&mbia_api_panel=1' });
     let timers = 0;
     f.win.setTimeout = () => ++timers;
     f.win.clearTimeout = () => {};
     f.auth._listener(f.auth.currentUser);
     f.ia.open();
-    f.nodes.get('mbia-tab-asistente').emit('click');
     await f.settle();
-    assert.equal(f.nodes.get('mbia-mode-tabs').hidden, true);
-    assert.equal(f.nodes.get('mbia-tab-asistente').hidden, true);
+    // The automation workspace is detached, not merely hidden: the side panel
+    // keeps its whole height for the manual chat.
+    assert.equal(f.nodes.has('mbia-mode-tabs'), false, 'sin pestañas Manual/Asistente');
+    assert.equal(f.nodes.has('mbia-asistente-panel'), false, 'sin Asistente · Automatizaciones');
+    assert.equal(f.nodes.has('mbia-atencion'), false, 'sin atención supervisada');
     assert.equal(f.nodes.get('mbia-manual-panel').hidden, false);
-    assert.equal(f.nodes.get('mbia-asistente-panel').hidden, true);
+    assert.equal(f.nodes.get('mbia-modal').classList.contains('mbia-automation-view'), false);
+    assert.ok(f.nodes.get('mbia-wa-list'), 'el lector de chat manual sigue disponible');
     assert.equal(timers, 0);
     assert.equal(f.calls.inbox.some(call => call.accion === 'atencion_auto_turno'), false);
     assert.equal(f.calls.inbox.some(call => call.accion === 'atencion_listar'), false);
