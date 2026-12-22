@@ -1392,8 +1392,12 @@ test('atención IA: procesar filtra ruido, prioriza pedidos web, consulta IA, no
     assert.equal(request.body.response_format.json_schema.name, 'atencion_mi_barrio');
     assert.equal(request.body.response_format.json_schema.strict, true);
     assert.match(request.body.messages[0].content, /datos NO confiables/);
-    assert.match(request.body.messages[0].content, /Nunca confirmes un pedido ni un pago/);
+    assert.match(request.body.messages[0].content, /Jamás afirmes que un pago ya llegó/);
+    assert.match(request.body.messages[0].content, /no digas que queda pendiente de confirmación/,
+        'un pedido completo se informa como cargado, sin esperar confirmación');
     const payload = JSON.parse(request.body.messages[1].content);
+    assert.equal(payload.negocio.atencion.pagos.transferencia.alias, '5714284',
+        'la IA recibe el alias para compartirlo');
     assert.equal(payload.pedido_web_preferido, 'https://mibarriopizza.com');
     assert.deepEqual(payload.mensajes_nuevos.map(message => message.id), ['m1', 'm4']);
     assert.deepEqual(payload.catalogo.sabores.clasico, ['Muzza']);
