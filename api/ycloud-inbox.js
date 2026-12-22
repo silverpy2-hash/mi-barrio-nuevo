@@ -309,6 +309,9 @@ async function liberar(fb, fetchFn, body) {
 
 const DELETE_BATCH = 250;
 const DELETE_ROUNDS = 24;
+// Un procesamiento o un envío recién iniciado se respeta unos minutos; pasado
+// ese margen se considera abandonado y se puede borrar el chat.
+const TRABAJO_VIVO_MS = 2 * 60 * 1000;
 
 // Firestore commits are capped, so a conversation with a long history is
 // purged in pages until the subcollection is empty.
@@ -336,7 +339,12 @@ async function eliminar(fb, fetchFn, body) {
         from: [{ collectionId: atencion.SUGGESTIONS }],
         where: { fieldFilter: { field: { fieldPath: 'conversacionId' }, op: 'EQUAL', value: { stringValue: id } } },
     }, { fetchFn });
-    if (sugerencias.some(item => item.estado === 'procesando')) {
+    // Solo un trabajo realmente vivo frena el borrado. Los envíos ya cerrados
+    // (estado enviado) o inciertos dejan su documento de lock para siempre: se
+    // limpian con el chat en lugar de bloquear al operador.
+    const ahora = Date.now();
+    const selloDe = item => Number(item && (item.actualizadoEn || item.creadoEn)) || 0;
+    if (sugerencias.some(item => item.estado === 'procesando' && ahora - selloDe(item) < TRABAJO_VIVO_MS)) {
         return {
             status: 409,
             body: {
@@ -346,22 +354,30 @@ async function eliminar(fb, fetchFn, body) {
             },
         };
     }
+    const envios = [];
     for (const item of sugerencias) {
         const lock = await getDocument(fb, `${atencion.ENVIOS}/${item.id}`, { fetchFn });
-        if (lock) {
+        if (!lock) continue;
+        if (lock.estado === 'enviando' && ahora - selloDe(lock) < TRABAJO_VIVO_MS) {
             return {
                 status: 409,
                 body: {
                     ok: false,
                     code: 'envio_en_curso',
-                    error: 'Hay un envío en curso en este chat. Esperá a que termine y volvé a intentar.',
+                    error: 'Hay un envío recién iniciado en este chat. Esperá unos segundos y volvé a intentar.',
                 },
             };
         }
+        envios.push(item.id);
     }
 
     const mensajes = await purgarColeccion(fb, fetchFn, `${CONVERSATIONS}/${id}`, MESSAGES);
     await purgarColeccion(fb, fetchFn, `${CONVERSATIONS}/${id}`, CLAIMS);
+    for (let i = 0; i < envios.length; i += DELETE_BATCH) {
+        await commit(fb, envios
+            .slice(i, i + DELETE_BATCH)
+            .map(sugerenciaId => deleteWrite(fb, `${atencion.ENVIOS}/${sugerenciaId}`)), { fetchFn });
+    }
     for (let i = 0; i < sugerencias.length; i += DELETE_BATCH) {
         await commit(fb, sugerencias
             .slice(i, i + DELETE_BATCH)

@@ -838,12 +838,13 @@ test('bandeja: eliminar conserva el interruptor del asistente y el chat vuelve c
         'el chat reaparece recién con el mensaje nuevo');
 });
 
-test('bandeja: eliminar espera si el asistente está procesando o hay un envío en curso', async () => {
+test('bandeja: eliminar respeta un trabajo vivo y limpia envíos ya cerrados', async () => {
     const store = createFakeFirestore();
     const id = '595981123456';
     seedConversation(store, id, { mensajes: [storedText('e1', 'Quiero una muzza', 1000)] });
     const enProceso = 'c'.repeat(64);
-    seedSuggestion(store, enProceso, { conversacionId: id, estado: 'procesando' });
+    const ahora = Date.now();
+    seedSuggestion(store, enProceso, { conversacionId: id, estado: 'procesando', actualizadoEn: ahora });
     const fb = firebaseConfig(TEST_ENV);
     const fetchFn = makeBackendFetch(store);
 
@@ -852,12 +853,19 @@ test('bandeja: eliminar espera si el asistente está procesando o hay un envío 
     assert.equal(ocupado.body.code, 'sugerencia_procesando');
     assert.ok(store.read(`${CONVERSATIONS}/${id}`), 'no borra nada mientras procesa');
 
-    store.seed(`${ATENCION_SUGGESTIONS}/${enProceso}`, { conversacionId: id, estado: 'pendiente' });
-    store.seed(`${ATENCION_ENVIOS}/${enProceso}`, { sugerenciaId: enProceso, creadoEn: 1 });
+    store.seed(`${ATENCION_SUGGESTIONS}/${enProceso}`, { conversacionId: id, estado: 'pendiente', actualizadoEn: ahora });
+    store.seed(`${ATENCION_ENVIOS}/${enProceso}`, { sugerenciaId: enProceso, estado: 'enviando', actualizadoEn: ahora });
     const enviando = await eliminar(fb, fetchFn, { conversacionId: id });
     assert.equal(enviando.status, 409);
     assert.equal(enviando.body.code, 'envio_en_curso');
     assert.ok(store.read(`${CONVERSATIONS}/${id}`), 'conserva el chat hasta que termine el envío');
+
+    // Un envío ya cerrado deja su documento de lock: no debe bloquear nunca.
+    store.seed(`${ATENCION_ENVIOS}/${enProceso}`, { sugerenciaId: enProceso, estado: 'enviado', actualizadoEn: ahora });
+    const enviado = await eliminar(fb, fetchFn, { conversacionId: id });
+    assert.equal(enviado.status, 200, 'un envío cerrado no bloquea el borrado');
+    assert.equal(store.read(`${CONVERSATIONS}/${id}`), null);
+    assert.equal(store.read(`${ATENCION_ENVIOS}/${enProceso}`), null, 'limpia el lock del envío');
 });
 
 test('inbox endpoint enforces admin auth, CORS and configuration', async () => {
