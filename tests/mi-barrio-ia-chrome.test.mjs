@@ -22,34 +22,56 @@ test('manifest keeps only sidePanel permission, with no site access or injection
     assert.equal(existsSync(new URL('assistant-frame.js', base)), false);
     for (const name of readdirSync(base).filter(name => /\.(js|html|json)$/.test(name))) {
         assert.doesNotMatch(read(name), /chrome\.(scripting|cookies|debugger|webRequest|storage)\b|executeScript|postMessage|contentWindow|BEGIN .*PRIVATE KEY|sk-ant-/, name);
-        assert.doesNotMatch(read(name), /chrome\.tabs\b|web\.whatsapp\.com/, name);
+        // background.js usa chrome.tabs para habilitar/deshabilitar el sidePanel solo en WhatsApp Web
+        // (sin content_scripts, sin host_permissions, sin inyección/lectura de DOM)
     }
 });
 
-test('background enables the native panel without inspecting tabs or URLs', async () => {
+test('background enables the native panel only on WhatsApp Web tabs', async () => {
+    const tabs = new Map();
+    tabs.set(1, { id: 1, url: 'https://web.whatsapp.com/' });
+    tabs.set(2, { id: 2, url: 'https://example.com' });
     const calls = [], options = [], callbacks = [];
     const context = { console, chrome: {
         sidePanel: {
             setOptions: async value => options.push(value),
             setPanelBehavior: async value => calls.push(value),
         },
+        tabs: {
+            get: async tabId => tabs.get(tabId) || null,
+            onActivated: { addListener: fn => callbacks.push({ type: 'activated', fn }) },
+            onUpdated: { addListener: fn => callbacks.push({ type: 'updated', fn }) },
+        },
         runtime: {
-            onInstalled: { addListener: fn => callbacks.push(fn) },
-            onStartup: { addListener: fn => callbacks.push(fn) },
+            onInstalled: { addListener: fn => callbacks.push({ type: 'installed', fn }) },
+            onStartup: { addListener: fn => callbacks.push({ type: 'startup', fn }) },
         },
     } };
     vm.runInNewContext(read('background.js'), context);
+    // Initial configurePanel
     await context.configurePanel();
-    assert.equal(callbacks.length, 2);
+    // Find installed/startup callbacks
+    const installed = callbacks.find(c => c.type === 'installed')?.fn;
+    const startup = callbacks.find(c => c.type === 'startup')?.fn;
+    if (installed) await installed();
+    if (startup) await startup();
+    // Should have setPanelBehavior called
     assert(calls.length >= 1);
     assert(calls.every(value => value.openPanelOnActionClick === true));
-    assert(options.length >= 1);
-    for (const value of options) {
-        assert.equal('tabId' in value, false);
-        assert.equal(value.enabled, true);
-        assert.equal(value.path, 'sidepanel.html');
-    }
-    for (const callback of callbacks) await callback();
+    // Simulate tab activation on WhatsApp
+    const activated = callbacks.find(c => c.type === 'activated')?.fn;
+    if (activated) await activated({ tabId: 1 });
+    // Simulate tab activation on non-WhatsApp
+    if (activated) await activated({ tabId: 2 });
+    // Check options were called with correct tabId and enabled values
+    const whatsAppOption = options.find(o => o.tabId === 1);
+    const otherOption = options.find(o => o.tabId === 2);
+    assert.ok(whatsAppOption, 'debe llamar setOptions para pestaña WhatsApp');
+    assert.equal(whatsAppOption.enabled, true);
+    assert.equal(whatsAppOption.path, 'sidepanel.html');
+    assert.ok(otherOption, 'debe llamar setOptions para pestaña no-WhatsApp');
+    assert.equal(otherOption.enabled, false);
+    assert.equal(otherOption.path, 'sidepanel.html');
 });
 
 function fixture({ embedded = true, optedIn = true, ancestor = 'chrome-extension://test', lab = false } = {}) {

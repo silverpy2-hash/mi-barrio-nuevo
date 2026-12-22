@@ -21,6 +21,7 @@
  *   atencion_enviar            -> approve/send one reply through the official YCloud API
  *   atencion_descartar         -> discard one pending suggestion
  *   atencion_confirmar_pedido  -> record that the TPV already saved the suggested order
+ *   atencion_reiniciar         -> discard pending drafts, clear queue, renew generation, mark context closed
  */
 
 const atencion = require('../server/atencion-ia.js');
@@ -356,6 +357,7 @@ async function handler(req, res) {
         else if (accion === 'atencion_enviar') result = await atencion.enviar(fb, fetchFn, body, process.env, Date.now());
         else if (accion === 'atencion_descartar') result = await atencion.descartar(fb, fetchFn, body, Date.now());
         else if (accion === 'atencion_confirmar_pedido') result = await atencion.confirmarPedido(fb, fetchFn, body, Date.now());
+        else if (accion === 'atencion_reiniciar') result = await atencion.reiniciar(fb, fetchFn, body, Date.now());
         else return json(res, 400, { ok: false, error: 'Acción inválida.' });
         return json(res, result.status, result.body);
     } catch (error) {
@@ -389,4 +391,5 @@ module.exports._test = {
     atencionEnviar: atencion.enviar,
     atencionDescartar: atencion.descartar,
     atencionConfirmarPedido: atencion.confirmarPedido,
+    atencionReiniciar: atencion.reiniciar,
 };

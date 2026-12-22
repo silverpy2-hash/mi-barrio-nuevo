@@ -1714,6 +1714,53 @@ async function descartar(fb, fetchFn, body = {}, nowMs = Date.now()) {
     };
 }
 
+async function reiniciar(fb, fetchFn, body = {}, nowMs = Date.now()) {
+    const id = String(body.conversacionId || '');
+    if (!/^\d{5,20}$/.test(id)) {
+        return errorResult(400, 'conversacion_invalida', 'Conversación inválida.');
+    }
+    const path = `${CONVERSATIONS}/${id}`;
+    const transaction = await beginTransaction(fb, { fetchFn });
+    try {
+        const [conversation, suggestions] = await Promise.all([
+            getDocument(fb, path, { fetchFn, transaction }),
+            runQuery(fb, '', {
+                from: [{ collectionId: SUGGESTIONS }],
+                where: { field: { fieldPath: 'conversacionId' }, op: 'EQUAL', value: { stringValue: id } },
+            }, { fetchFn, transaction }),
+        ]);
+        if (!conversation) {
+            await rollback(fb, transaction, { fetchFn });
+            return errorResult(404, 'conversacion_inexistente', 'No se encontró la conversación.');
+        }
+        const newGeneracion = crypto.randomUUID();
+        const writes = [
+            updateWrite(fb, path, {
+                iaGeneracion: newGeneracion,
+                iaPedidoCerradoEn: nowMs,
+                iaEstado: 'reiniciado',
+                iaActualizadaEn: nowMs,
+            }, { mask: ['iaGeneracion', 'iaPedidoCerradoEn', 'iaEstado', 'iaActualizadaEn'] }),
+            updateWrite(fb, `${COLA}/${id}`, { pendiente: false, revision: newGeneracion }, { mask: ['pendiente', 'revision'] }),
+        ];
+        for (const sug of suggestions) {
+            if (sug.estado === 'pendiente' || sug.estado === 'revision_humana' || sug.estado === 'envio_incierto' || sug.estado === 'procesando') {
+                writes.push(updateWrite(fb, `${SUGGESTIONS}/${sug.id}`, {
+                    estado: 'cancelada',
+                    canceladaEn: nowMs,
+                    actualizadoEn: nowMs,
+                    contextoCerradoEn: nowMs,
+                }, { mask: ['estado', 'canceladaEn', 'actualizadoEn', 'contextoCerradoEn'] }));
+            }
+        }
+        await commit(fb, writes, { fetchFn, transaction });
+        return { status: 200, body: { ok: true, conversacion: { id, iaGeneracion: newGeneracion, iaPedidoCerradoEn: nowMs } } };
+    } catch (error) {
+        await rollback(fb, transaction, { fetchFn });
+        throw error;
+    }
+}
+
 async function confirmarPedido(fb, fetchFn, body = {}, nowMs = Date.now()) {
     const sugerenciaId = cleanText(String(body.sugerenciaId || ''), 64);
     if (!SUGGESTION_ID.test(sugerenciaId)) {
@@ -1803,6 +1850,7 @@ module.exports = {
     enviar,
     descartar,
     confirmarPedido,
+    reiniciar,
     _worker: {
         leerMensajesConversacion, construirContextoNegocio, construirTranscripcion,
         llamarIA, normalizarPedidoSugerido, ultimaUbicacionCliente,

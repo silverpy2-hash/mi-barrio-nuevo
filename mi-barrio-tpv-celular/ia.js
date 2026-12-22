@@ -1191,11 +1191,13 @@ export function createMiBarrioIA(context = {}) {
             const nombre = item.nombre || 'Cliente';
             const status = item.iaPedidoListo ? 'Pedido listo' : item.iaPedidoWebPendiente ? 'Pedido web' : needsReview(item) ? 'Revisión humana' :
                 ({ respondida: 'Respondido', pedido_confirmado: 'Confirmado', sin_respuesta: 'Al día', respuesta_cancelada: 'Cancelada' }[item.iaEstado] || (item.iaActiva ? 'En atención' : 'Manual'));
+            const tienePendiente = needsReview(item) || item.iaEstado === 'procesando' || item.iaEstado === 'respuesta_preparada';
             return `<article class="mbia-auto-conversation${id === asistenteConversacionId ? ' is-selected' : ''}"><div class="mbia-auto-avatar" aria-hidden="true">${esc(String(nombre).slice(0, 1).toUpperCase())}</div><div class="mbia-auto-person"><div class="mbia-auto-person-head"><strong>${esc(nombre)}</strong><span class="mbia-auto-badge${needsReview(item) ? ' needs-review' : ''}">${esc(status)}</span></div>` +
                 `<span class="mbia-wa-item-preview">${esc(item.ultimoMensaje || '[Mensaje]')}</span><span class="mbia-wa-item-meta">${esc(item.telefono || '+' + id)}</span></div>` +
                 `<label class="mbia-atencion-check mbia-auto-switch"><input type="checkbox" role="switch" aria-label="Habilitar IA para ${esc(nombre)}" data-mbia-wa-ia="${esc(id)}" ${item.iaActiva === true ? 'checked' : ''} ${cambiandoIA.has(id) ? 'disabled' : ''}><span>IA ${item.iaActiva === true ? 'activada' : 'desactivada'}</span></label>` +
                 `<div class="mbia-auto-row-actions">` +
                 (item.iaPedidoListo ? `<button type="button" class="mbia-btn mbia-btn-primary mbia-btn-small" data-mbia-asistente-pedido="${esc(item.iaPedidoListo)}">Revisar pedido</button>` : `<button type="button" class="mbia-btn mbia-btn-ghost mbia-btn-small" data-mbia-asistente-detalle="${esc(id)}">Ver atención</button>`) +
+                (item.iaActiva === true && tienePendiente ? `<button type="button" class="mbia-btn mbia-btn-ghost mbia-btn-small" data-mbia-asistente-reiniciar="${esc(id)}" title="Descarta borradores pendientes, limpia la cola y renueva el contexto sin apagar la IA">Reiniciar IA</button>` : '') +
                 `<button type="button" class="mbia-btn mbia-btn-ghost mbia-btn-small" data-mbia-asistente-chat="${esc(id)}">Chat manual ↗</button></div></article>`;
         }).join('') : `<div class="mbia-auto-list-empty"><strong>${whatsapp.cargandoLista ? 'Cargando conversaciones…' : query || asistenteFiltro !== 'todas' ? 'Sin coincidencias' : 'Tu bandeja está al día'}</strong><p>${query || asistenteFiltro !== 'todas' ? 'Probá otro filtro o búsqueda.' : 'Los mensajes nuevos de WhatsApp aparecerán acá.'}</p></div>`;
     }
@@ -2947,7 +2949,7 @@ export function createMiBarrioIA(context = {}) {
             return abrirConversacionWhatsapp(button.dataset && button.dataset.mbiaWaConv);
         });
         waUse.addEventListener('click', usarConversacionWhatsappIA);
-        asistenteList.addEventListener('click', event => {
+        asistenteList.addEventListener('click', async event => {
             const pedido = event.target.closest?.('[data-mbia-asistente-pedido]');
             if (pedido) return cargarAtencion({ silencioso: true }).then(() => seleccionarSugerenciaAtencion(pedido.dataset.mbiaAsistentePedido));
             const detail = event.target.closest?.('[data-mbia-asistente-detalle]');
@@ -2969,6 +2971,26 @@ export function createMiBarrioIA(context = {}) {
             if (chat) {
                 seleccionarPestana('manual');
                 return abrirConversacionWhatsapp(chat.dataset.mbiaAsistenteChat);
+            }
+            const reiniciar = event.target.closest?.('[data-mbia-asistente-reiniciar]');
+            if (reiniciar) {
+                const id = reiniciar.dataset.mbiaAsistenteReiniciar;
+                if (!confirm('¿Reiniciar la IA para esta conversación? Se descartarán los borradores pendientes y se limpiará la cola, pero la IA seguirá activada.')) return;
+                reiniciar.disabled = true;
+                try {
+                    const result = await llamarInbox({ accion: 'atencion_reiniciar', conversacionId: id });
+                    if (result.ok) {
+                        setStatus('IA reiniciada para esta conversación.', 'ok');
+                        await cargarAtencion({ silencioso: true });
+                        await refrescarWhatsapp();
+                    } else {
+                        setStatus(result.error || 'No se pudo reiniciar la IA.', 'error');
+                    }
+                } catch (e) {
+                    setStatus(e.message || 'Error al reiniciar la IA.', 'error');
+                } finally {
+                    reiniciar.disabled = false;
+                }
             }
         });
 

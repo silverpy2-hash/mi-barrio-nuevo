@@ -260,6 +260,19 @@ function createFakeFirestore() {
         read,
         handle,
         get size() { return docs.size; },
+        findByField(collectionPrefix, field, value) {
+            const prefix = collectionPrefix + '/';
+            for (const [relativePath, fields] of docs) {
+                if (!relativePath.startsWith(prefix)) continue;
+                const tail = relativePath.slice(prefix.length);
+                if (!tail || tail.includes('/')) continue;
+                const decoded = decodeFields(fields);
+                if (decoded[field] === value) {
+                    return { id: tail, ...decoded };
+                }
+            }
+            return null;
+        },
     };
 }
 
@@ -1852,6 +1865,11 @@ async function automaticFixture({ reply = attentionAiReply({ respuesta: '¿Qué 
             return first.estado === 'respuesta_preparada' ? f.turno() : first;
         },
         conv() { return store.read(`${CONVERSATIONS}/${id}`); },
+        async inbox(body) {
+            return atencionModule._test.inboxHandler
+                ? atencionModule._test.inboxHandler(fb, fetchFn, body)
+                : (await import('../api/ycloud-inbox.js'))._test.handler({ body }, { json: (_, b) => b });
+        },
     };
     await atencionModule.guardarConversacionIA(fb, fetchFn, { conversacionId: id, iaActiva: true }, clock - 1);
     return f;
@@ -2284,6 +2302,39 @@ test('automática: un pedido web atendido manualmente no bloquea un pedido nuevo
     f.advance();
     assert.equal((await f.tick()).estado, 'respondida');
     assert.equal(f.calls.ai.length, 1);
+});
+
+test('automática: reiniciar descarta borradores, limpia cola, renueva generación y cierra contexto sin apagar iaActiva', async () => {
+    const f = await automaticFixture({ provider: 'anthropic' });
+    await f.receive('Quiero una pizza grande de muzzarella');
+    f.advance();
+    assert.equal((await f.turno()).estado, 'respuesta_preparada');
+    // Save old generation
+    const oldGeneracion = f.conv().iaGeneracion;
+    // Find the suggestion ID created for this conversation
+    const sugerencia = f.store.findByField(atencionModule.SUGGESTIONS, 'conversacionId', f.id);
+    assert.ok(sugerencia, 'se creó una sugerencia');
+    const sugerenciaId = sugerencia.id;
+    // Now reiniciar using the server function directly
+    const reiniciar = await atencionModule.reiniciar(f.fb, f.fetchFn, { conversacionId: f.id }, f.now());
+    assert.equal(reiniciar.status, 200);
+    assert.ok(reiniciar.body.conversacion.iaGeneracion);
+    assert.ok(reiniciar.body.conversacion.iaPedidoCerradoEn);
+    assert.notEqual(reiniciar.body.conversacion.iaGeneracion, oldGeneracion);
+    // Check that iaActiva is still true in the conversation
+    assert.equal(f.conv().iaActiva, true);
+    // Check that suggestion is cancelled
+    const sug = f.store.read(`${atencionModule.SUGGESTIONS}/${sugerenciaId}`);
+    assert.equal(sug.estado, 'cancelada');
+    assert.equal(sug.contextoCerradoEn, reiniciar.body.conversacion.iaPedidoCerradoEn);
+    // Check that cola is cleaned
+    const cola = f.store.read(`${colaModule.COLA}/${f.id}`);
+    assert.equal(cola.pendiente, false);
+    // Messages should still exist in history
+    const mensaje = f.store.findByField(`${CONVERSATIONS}/${f.id}/${MESSAGES}`, 'rol', 'cliente');
+    assert.ok(mensaje, 'mensaje original sigue en el historial');
+    // Next turno should be sin_trabajo (no pending work)
+    assert.equal((await f.turno()).estado, 'sin_trabajo');
 });
 
 // ===== Frontend summary and local storage =====
