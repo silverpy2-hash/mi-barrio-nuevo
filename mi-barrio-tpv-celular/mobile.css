@@ -971,7 +971,7 @@ body.tpv-mobile-ui.mbia-side-panel #mbia-modal #mbia-wa-refresh { min-height: 28
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-head #mbia-wa-refresh { color: white; background: transparent; border-color: #ffffff70; }
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-status[data-tone=""] { display: none; }
 /* Three complete 68px rows + two 6px gaps; more contacts scroll inside. */
-body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-list { max-height: 216px; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-list { min-height: 240px; max-height: 260px; }
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-item {
   box-sizing: border-box;
   height: 68px;
@@ -1118,6 +1118,37 @@ body.tpv-mobile-ui #mbia-modal .mbia-head p {
   margin: 2px 0 0;
   font-size: 11.5px;
   opacity: .85;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-head-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-head-title h2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-head-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-head-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: 10px;
+  font-size: 15px;
+  line-height: 1;
 }
 
 body.tpv-mobile-ui #mbia-modal .mbia-close {
@@ -1526,6 +1557,22 @@ body.tpv-mobile-ui #mbia-modal .mbia-wa-head {
   font-size: 13px;
 }
 
+/* El contador de chats/pendientes ocupaba una línea fija: el estado ya lo
+   muestra #mbia-wa-status y los chats ocupan ese espacio. */
+body.tpv-mobile-ui #mbia-modal #mbia-wa-count {
+  display: none;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-actions {
+  display: flex;
+  margin: -4px 0 10px;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-actions .mbia-btn {
+  flex: 1;
+  min-height: 40px;
+}
+
 body.tpv-mobile-ui #mbia-modal .mbia-wa-count {
   flex: 1 1 auto;
   font-size: 11.5px;
@@ -1567,13 +1614,21 @@ body.tpv-mobile-ui #mbia-modal .mbia-wa-messages {
   overscroll-behavior: contain;
 }
 
+/* Cuatro chats visibles siempre: alto reservado para 4 filas + separaciones.
+   align-content evita que tres chats se estiren para llenar el alto. */
+body.tpv-mobile-ui #mbia-modal .mbia-wa-list {
+  min-height: 240px;
+  max-height: 300px;
+  align-content: start;
+}
+
 body.tpv-mobile-ui #mbia-modal .mbia-wa-item {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
-  gap: 3px;
+  gap: 1px;
   width: 100%;
-  padding: 6px 8px;
+  padding: 5px 8px;
   border: 1px solid var(--tpv-line);
   border-radius: 10px;
   background: #ffffff;
@@ -1629,11 +1684,18 @@ body.tpv-mobile-ui #mbia-modal .mbia-wa-item-preview {
 
 body.tpv-mobile-ui #mbia-modal .mbia-wa-item-meta {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   justify-content: space-between;
-  gap: 8px;
-  font-size: 11px;
+  gap: 4px;
+  overflow: hidden;
+  font-size: 10.5px;
   color: var(--tpv-ink-soft);
+  white-space: nowrap;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-item-meta > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 body.tpv-mobile-ui #mbia-modal .mbia-wa-item-meta b {

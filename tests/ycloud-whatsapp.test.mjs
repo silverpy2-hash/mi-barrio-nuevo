@@ -2966,6 +2966,29 @@ test('pestañas: IA manual conserva chat e interpretación y Asistente reúne la
     assert.equal(f.saves, 0);
 });
 
+test('manual: Limpiar y Actualizar van en el encabezado y hay Interpretar bajo WhatsApp', async () => {
+    const f = frontendFixture();
+    const html = f.nodes.get('mbia-modal').innerHTML;
+    assert.match(html, /class="mbia-head-actions"[\s\S]*mbia-wa-refresh[\s\S]*mbia-clear[\s\S]*mbia-close/,
+        'Actualizar y Limpiar quedan junto al título');
+    assert.doesNotMatch(html, /mbia-wa-head[\s\S]*mbia-wa-refresh/,
+        'Actualizar ya no ocupa la fila de WhatsApp');
+    assert.match(html, /id="mbia-wa-count"[^>]*hidden/, 'el contador de chats no ocupa una línea');
+    assert.match(html, /id="mbia-wa-interpretar"[^>]*>Interpretar</, 'hay un Interpretar debajo de WhatsApp');
+    f.ia.open();
+    await f.settle();
+    assert.equal(f.nodes.get('mbia-wa-refresh').hidden, false);
+    assert.equal(f.nodes.get('mbia-wa-actions').hidden, false, 'el botón aparece cuando hay WhatsApp');
+    f.nodes.get('mbia-input').value = 'Una muzza grande';
+    f.nodes.get('mbia-wa-interpretar').emit('click');
+    await f.settle();
+    assert.equal(f.calls.ia.length, 1, 'interpreta igual que el botón principal');
+    f.nodes.get('mbia-tab-asistente').emit('click');
+    assert.equal(f.nodes.get('mbia-wa-refresh').hidden, true, 'Actualizar no ocupa el encabezado del Asistente');
+    f.nodes.get('mbia-tab-manual').emit('click');
+    assert.equal(f.nodes.get('mbia-wa-refresh').hidden, false);
+});
+
 test('extensión: solo IA manual, sin pestañas ni asistente de automatizaciones', async () => {
     const f = frontendFixture({ search: '?mbia_side_panel=1&mbia_api_panel=1' });
     let timers = 0;

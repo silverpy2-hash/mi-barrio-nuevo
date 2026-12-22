@@ -1752,7 +1752,7 @@ async function reiniciar(fb, fetchFn, body = {}, nowMs = Date.now()) {
             updateWrite(fb, `${COLA}/${id}`, { pendiente: false, revision: newGeneracion }, { mask: ['pendiente', 'revision'] }),
         ];
         for (const sug of suggestions) {
-            if (sug.estado === 'pendiente' || sug.estado === 'revision_humana' || sug.estado === 'envio_incierto' || sug.estado === 'procesando') {
+            if (sug.estado === 'pendiente' || sug.estado === 'revision_humana' || sug.estado === 'envio_incierto' || sug.estado === 'procesando' || (sug.pedido && typeof sug.pedido === 'object')) {
                 writes.push(updateWrite(fb, `${SUGGESTIONS}/${sug.id}`, {
                     estado: 'cancelada',
                     canceladaEn: nowMs,

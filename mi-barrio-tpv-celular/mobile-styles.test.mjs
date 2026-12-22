@@ -22,6 +22,16 @@ test('mobile body resets browser margins so the 320px layout does not depend on 
   assert.match(await loadCss(), /body\.tpv-mobile-ui\s*\{[^}]*\bmargin:\s*0\s*;/);
 });
 
+test('manual IA keeps the header actions compact and reserves four WhatsApp chats', async () => {
+  const css = await loadCss();
+  assert.match(css, /\.mbia-head-actions\s*\{[^}]*display:\s*flex/);
+  assert.match(css, /\.mbia-head-icon\s*\{[^}]*width:\s*36px/);
+  assert.match(css, /#mbia-wa-count\s*\{[^}]*display:\s*none/);
+  assert.match(css, /\.mbia-wa-list\s*\{[^}]*min-height:\s*240px/);
+  assert.match(css, /\.mbia-wa-list\s*\{[^}]*align-content:\s*start/);
+  assert.match(css, /\.mbia-wa-actions\s*\{[^}]*display:\s*flex/);
+});
+
 test('automation widens only its own sheet and keeps the original manual IA dimensions', async () => {
   const css = await loadCss();
   assert.match(css, /#mbia-modal\s+\.mbia-sheet\s*\{[^}]*max-width:\s*560px/);

@@ -966,12 +966,15 @@ export function createMiBarrioIA(context = {}) {
     modal.setAttribute('aria-labelledby', 'mbia-title');
     modal.innerHTML = `
         <div class="mbia-sheet">
-            <header class="mbia-head">
-                <div>
+            <header class="mbia-head" id="mbia-head">
+                <div class="mbia-head-title">
                     <h2 id="mbia-title">🤖 Mi Barrio IA</h2>
                 </div>
-                <button type="button" id="mbia-clear" class="mbia-btn mbia-btn-ghost" aria-label="Limpiar texto, capturas y borrador">🗑 Limpiar</button>
-                <button type="button" class="mbia-close" id="mbia-close" aria-label="Cerrar Mi Barrio IA">✕</button>
+                <div class="mbia-head-actions">
+                    <button type="button" id="mbia-wa-refresh" class="mbia-btn mbia-btn-ghost mbia-head-icon" aria-label="Actualizar la bandeja de WhatsApp" title="Actualizar">↻</button>
+                    <button type="button" id="mbia-clear" class="mbia-btn mbia-btn-ghost mbia-head-icon" aria-label="Limpiar texto, capturas y borrador" title="Limpiar">🗑</button>
+                    <button type="button" class="mbia-close" id="mbia-close" aria-label="Cerrar Mi Barrio IA">✕</button>
+                </div>
             </header>
             <nav id="mbia-mode-tabs" class="mbia-tabs" role="tablist" aria-label="Herramientas IA">
                 <button type="button" id="mbia-tab-manual" class="mbia-btn mbia-btn-ghost" role="tab" aria-selected="true" aria-controls="mbia-manual-panel">Mi Barrio IA · Manual</button>
@@ -982,8 +985,7 @@ export function createMiBarrioIA(context = {}) {
                 <section id="mbia-wa" class="mbia-wa" aria-label="Bandeja oficial de WhatsApp" hidden>
                     <div class="mbia-wa-head">
                         <strong>📥 WhatsApp</strong>
-                        <span id="mbia-wa-count" class="mbia-wa-count"></span>
-                        <button type="button" id="mbia-wa-refresh" class="mbia-btn mbia-btn-ghost mbia-btn-small">↻ Actualizar</button>
+                        <span id="mbia-wa-count" class="mbia-wa-count" hidden></span>
                     </div>
                     <p id="mbia-wa-status" class="mbia-wa-status" role="status" aria-live="polite"></p>
                     <div id="mbia-wa-list" class="mbia-wa-list"></div>
@@ -999,6 +1001,7 @@ export function createMiBarrioIA(context = {}) {
                         <button type="button" id="mbia-wa-use" class="mbia-btn mbia-btn-primary">Usar conversación en la IA</button>
                     </div>
                 </section>
+                <div id="mbia-wa-actions" class="mbia-wa-actions" hidden><button type="button" id="mbia-wa-interpretar" class="mbia-btn mbia-btn-primary mbia-btn-small">Interpretar</button></div>
                 <section id="mbia-atencion" class="mbia-atencion" aria-label="Atención supervisada por WhatsApp" hidden>
                     <div class="mbia-wa-head" id="mbia-atencion-head">
                         <strong>Historial y atención supervisada</strong>
@@ -1098,6 +1101,8 @@ export function createMiBarrioIA(context = {}) {
     const waSection = $('mbia-wa');
     const waCount = $('mbia-wa-count');
     const waRefresh = $('mbia-wa-refresh');
+    const waActions = $('mbia-wa-actions');
+    const waInterpretar = $('mbia-wa-interpretar');
     const waStatus = $('mbia-wa-status');
     const waList = $('mbia-wa-list');
     const waChat = $('mbia-wa-chat');
@@ -1169,6 +1174,7 @@ export function createMiBarrioIA(context = {}) {
         manualPanel.hidden = automatico;
         if (asistentePanel) asistentePanel.hidden = !automatico;
         clearButton.hidden = automatico;
+        if (waRefresh) waRefresh.hidden = automatico || !inboxEndpoint;
         tabManual?.setAttribute('aria-selected', String(!automatico));
         tabAsistente?.setAttribute('aria-selected', String(automatico));
         $('mbia-title').textContent = automatico ? 'Asistente · Automatizaciones' : '🤖 Mi Barrio IA';
@@ -1276,6 +1282,7 @@ export function createMiBarrioIA(context = {}) {
     function updateWhatsappBusy() {
         if (!inboxEndpoint) return;
         waRefresh.disabled = whatsapp.cargandoLista || whatsapp.cargandoChat;
+        if (waInterpretar) waInterpretar.disabled = send.disabled;
         waBack.disabled = whatsapp.cargandoChat;
         const snapshot = whatsapp.viendo && Array.isArray(whatsapp.viendo.snapshotIds) ? whatsapp.viendo.snapshotIds : [];
         waUse.disabled = !snapshot.length || state.loading || state.revalidando || state.confirming || state.editandoFormulario;
@@ -1940,6 +1947,7 @@ export function createMiBarrioIA(context = {}) {
         if (!inboxEndpoint || !waSection) return;
         renderAsistente();
         waSection.hidden = false;
+        if (waActions) waActions.hidden = false;
         const pendientes = whatsapp.lista.reduce((sum, item) => sum + (Number(item && item.pendientes) || 0), 0);
         waCount.textContent = whatsapp.lista.length
             ? `${whatsapp.lista.length} chat${whatsapp.lista.length === 1 ? '' : 's'} · ${pendientes} pendiente${pendientes === 1 ? '' : 's'}`
@@ -2897,6 +2905,7 @@ export function createMiBarrioIA(context = {}) {
     closeButton.addEventListener('click', close);
     modal.addEventListener('click', (event) => { if (event.target === modal) close(); });
     send.addEventListener('click', interpretar);
+    waInterpretar?.addEventListener('click', interpretar);
     clearButton.addEventListener('click', limpiar);
     input.addEventListener('paste', pasteImages);
     input.addEventListener('input', () => {
