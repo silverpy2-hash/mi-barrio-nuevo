@@ -1,14 +1,10 @@
 :root { color-scheme: light; font: 13px system-ui, sans-serif; color: #241c1a; background: #f7f5f0; }
 * { box-sizing: border-box; }
 body { margin: 0; height: 100dvh; display: flex; flex-direction: column; }
+/* El panel muestra una sola franja: la del propio Mi Barrio IA dentro del iframe.
+   Chrome ya dibuja el título del panel, así que aquí no hace falta otra barra. */
 header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 8px;
-  color: #6b5f59;
-  background: #fff;
-  border-bottom: 1px solid #e4ddd2;
+  display: none;
 }
 header strong {
   flex: 1;

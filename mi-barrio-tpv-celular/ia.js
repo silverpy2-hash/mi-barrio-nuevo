@@ -1174,7 +1174,8 @@ export function createMiBarrioIA(context = {}) {
         if (waRefresh) waRefresh.hidden = automatico || !inboxEndpoint;
         tabManual?.setAttribute('aria-selected', String(!automatico));
         tabAsistente?.setAttribute('aria-selected', String(automatico));
-        $('mbia-title').textContent = automatico ? 'Asistente · Automatizaciones' : '🤖 Mi Barrio IA';
+        $('mbia-title').textContent = automatico ? 'Asistente · Automatizaciones'
+            : (soloManual ? 'MI BARRIO IA' : '🤖 Mi Barrio IA');
         if (asistenteTimer !== null) win.clearInterval?.(asistenteTimer);
         asistenteTimer = null;
         if (automatico && inboxEndpoint && state.open) {

@@ -2986,6 +2986,7 @@ test('manual: Limpiar y Actualizar van en el encabezado y el contador no ocupa u
     await f.settle();
     assert.equal(f.nodes.get('mbia-wa-refresh').hidden, false);
     assert.equal(f.nodes.get('mbia-clear').hidden, false);
+    assert.equal(f.nodes.get('mbia-title').textContent, '🤖 Mi Barrio IA', 'el TPV conserva su título');
     f.nodes.get('mbia-input').value = 'Texto para limpiar';
     f.nodes.get('mbia-clear').emit('click');
     assert.equal(f.nodes.get('mbia-input').value, '', 'Limpiar borra la interpretación');
@@ -3028,6 +3029,7 @@ test('extensión: solo IA manual, sin pestañas ni asistente de automatizaciones
     f.auth._listener(f.auth.currentUser);
     f.ia.open();
     await f.settle();
+    assert.equal(f.nodes.get('mbia-title').textContent, 'MI BARRIO IA', 'una sola franja con el título del panel');
     // The automation workspace is detached, not merely hidden: the side panel
     // keeps its whole height for the manual chat.
     assert.equal(f.nodes.has('mbia-mode-tabs'), false, 'sin pestañas Manual/Asistente');
