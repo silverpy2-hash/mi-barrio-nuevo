@@ -491,7 +491,8 @@ test('real TPV revision guard discards a previous Claude response after existing
     const response = new Promise(resolve => { release = resolve; });
     Object.assign(f.globals, {
         win: { AbortController },
-        parseOperacionesLocal: () => null, rawFromDraft: () => ({}), clearUnconfirmedReply() {}, updateBusy() {},
+        parseOperacionesLocal: () => null, detectarConsultaNegocio: () => null, negocioContext: null,
+        rawFromDraft: () => ({}), clearUnconfirmedReply() {}, updateBusy() {},
         buildCatalog: () => ({}), candidatosParaIA: () => [], endpoint: '/api/mi-barrio-ia',
         fetchFn: () => { started(); return response; },
         prepararBorrador: () => { throw Error('Late response must not reach draft preparation'); }

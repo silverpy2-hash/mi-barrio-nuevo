@@ -1,145 +1,143 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import vm from 'node:vm';
+import { prepararPanelLateral } from '../mi-barrio-tpv-celular/ia.js';
+
 const base = new URL('../mi-barrio-ia-chrome/', import.meta.url);
 const read = name => readFileSync(new URL(name, base), 'utf8');
-const origin = 'https://pedido-delivery.vercel.app';
-const extOrigin = 'chrome-extension://private-test';
 
-test('manifest permits tab URL classification, not WhatsApp content or cookies', () => {
+test('manifest keeps only sidePanel permission, with no site access or injection', () => {
     const manifest = JSON.parse(read('manifest.json'));
     assert.equal(manifest.manifest_version, 3);
-    assert.deepEqual(manifest.permissions, ['sidePanel', 'tabs']);
-    assert.deepEqual(manifest.host_permissions, [origin + '/*']);
-    assert.deepEqual(manifest.content_scripts[0].matches, [origin + '/mi-barrio-tpv-celular/index.html*']);
-    assert.equal(manifest.content_scripts[0].all_frames, true);
-    assert.match(manifest.content_security_policy.extension_pages, /script-src 'self'/);
-    for (const name of ['sidepanel.html', 'sidepanel.js', 'sidepanel.css', 'background.js', 'assistant-frame.js', 'icon.png']) {
-        assert(existsSync(new URL(name, base)), name);
+    assert.equal(manifest.version, '1.1.3');
+    assert.deepEqual(manifest.permissions, ['sidePanel']);
+    for (const key of ['host_permissions', 'optional_host_permissions', 'optional_permissions',
+        'content_scripts', 'externally_connectable', 'web_accessible_resources']) {
+        assert.equal(manifest[key], undefined, key);
     }
-    assert.doesNotMatch(read('assistant-frame.js'), /\.(value|innerText|textContent)\s*(?:\|\||\?\?|;)|fetch\s*\(|getIdToken|localStorage|navigator\.clipboard|clipboardData|querySelectorAll/);
+    assert.doesNotMatch(JSON.stringify(manifest), /web\.whatsapp\.com|<all_urls>|https?:\/\/\*/);
+    assert.match(manifest.content_security_policy.extension_pages, /script-src 'self'/);
+    assert.match(manifest.content_security_policy.extension_pages, /frame-src https:\/\/pedido-delivery\.vercel\.app;/);
+    assert.equal(existsSync(new URL('assistant-frame.js', base)), false);
+    for (const name of readdirSync(base).filter(name => /\.(js|html|json)$/.test(name))) {
+        assert.doesNotMatch(read(name), /chrome\.(scripting|cookies|debugger|webRequest|storage)\b|executeScript|postMessage|contentWindow|BEGIN .*PRIVATE KEY|sk-ant-/, name);
+        assert.doesNotMatch(read(name), /chrome\.tabs\b|web\.whatsapp\.com/, name);
+    }
 });
 
-function fixture({ embedded = true, optedIn = true, allowedAncestor = true } = {}) {
-    const ids = new Map();
+test('background enables the native panel without inspecting tabs or URLs', async () => {
+    const calls = [], options = [], callbacks = [];
+    const context = { console, chrome: {
+        sidePanel: {
+            setOptions: async value => options.push(value),
+            setPanelBehavior: async value => calls.push(value),
+        },
+        runtime: {
+            onInstalled: { addListener: fn => callbacks.push(fn) },
+            onStartup: { addListener: fn => callbacks.push(fn) },
+        },
+    } };
+    vm.runInNewContext(read('background.js'), context);
+    await context.configurePanel();
+    assert.equal(callbacks.length, 2);
+    assert(calls.length >= 1);
+    assert(calls.every(value => value.openPanelOnActionClick === true));
+    assert(options.length >= 1);
+    for (const value of options) {
+        assert.equal('tabId' in value, false);
+        assert.equal(value.enabled, true);
+        assert.equal(value.path, 'sidepanel.html');
+    }
+    for (const callback of callbacks) await callback();
+});
+
+function fixture({ embedded = true, optedIn = true, ancestor = 'chrome-extension://test', lab = false } = {}) {
+    const ids = new Map(), events = {};
     const make = (id, hidden = false) => {
-        const listeners = {};
         const classes = new Set(hidden ? ['hidden'] : []);
-        const node = { id, hidden: false, listeners, children: [], classList: { contains: key => classes.has(key) },
+        const node = { id, hidden: false, children: [], listeners: {},
+            classList: { contains: c => classes.has(c), add: c => classes.add(c), remove: c => classes.delete(c) },
             appendChild(child) { this.children.push(child); if (child.id) ids.set(child.id, child); },
-            addEventListener(name, callback) { listeners[name] = callback; },
-            click() { this.clicks = (this.clicks || 0) + 1; this.onclick?.(); },
+            addEventListener(name, fn) { this.listeners[name] = fn; },
+            remove() {}, click() { this.clicks = (this.clicks || 0) + 1; this.onclick?.(); },
             show() { classes.delete('hidden'); }, hide() { classes.add('hidden'); },
         };
         if (id) ids.set(id, node);
         return node;
     };
-    const doc = { createElement: () => make(''), head: make(''), body: make(''), getElementById: id => ids.get(id) };
+    const doc = { body: make('body'), createElement: () => make(''), getElementById: id => ids.get(id) };
     const panel = make('panel', true), modal = make('mbia-modal', true), manual = make('modal-nuevo', true);
     const fab = make('mbia-fab'), logout = make('btn-salir');
+    const toolbar = make('toolbar'), refreshParent = make('inbox-head');
+    const clear = make('mbia-clear'), refresh = make('mbia-wa-refresh');
+    clear.parentElement = toolbar;
+    refresh.parentElement = refreshParent;
     fab.onclick = () => modal.show();
-    const messages = [], timers = [], windowEvents = {};
-    const win = { parent: { postMessage: (message, target) => messages.push({ message, target }) },
-        setTimeout: callback => timers.push(callback),
-        addEventListener(name, callback) { windowEvents[name] = callback; } };
-    if (!embedded) win.parent = win;
-    let sync, observing = false;
-    const context = { window: win, document: doc, URL,
-        location: { href: origin + '/mi-barrio-tpv-celular/index.html' + (optedIn ? '?mbia_side_panel=1' : ''), ancestorOrigins: [allowedAncestor ? extOrigin : 'https://other.example'] },
-        chrome: { runtime: { getURL: () => extOrigin + '/' } },
-        MutationObserver: class { constructor(callback) { sync = callback; } observe() { observing = true; } disconnect() {} },
+    let sync, observing = false, disconnected = false;
+    const win = {
+        parent: {},
+        location: { search: optedIn ? '?mbia_side_panel=1' + (lab ? '&mbia_lab=1' : '&mbia_api_panel=1') : '', ancestorOrigins: [ancestor] },
+        addEventListener(name, fn) { events[name] = fn; },
+        MutationObserver: class {
+            constructor(fn) { sync = fn; }
+            observe() { observing = true; }
+            disconnect() { disconnected = true; }
+        },
     };
-    vm.runInNewContext(read('assistant-frame.js'), context);
-    return { ids, panel, modal, manual, fab, logout, messages, timers, win, windowEvents, sync, get observing() { return observing; } };
+    if (!embedded) win.parent = win;
+    const destroy = prepararPanelLateral(doc, win);
+    return { ids, doc, panel, modal, manual, fab, logout, toolbar, refreshParent, refresh, events, sync, destroy,
+        get observing() { return observing; }, get disconnected() { return disconnected; } };
 }
 
-test('adapter is inert in normal TPV, unrelated frames and unmarked URLs', () => {
-    for (const options of [{ embedded: false }, { optedIn: false }, { allowedAncestor: false }]) {
+test('website layout is inert in normal TPV, LAB and unrelated frames', () => {
+    for (const options of [{ embedded: false }, { optedIn: false }, { ancestor: 'https://other.example' }, { lab: true }]) {
         const f = fixture(options);
         assert.equal(f.observing, false);
-        assert.equal(f.messages.length, 0);
-        assert.equal(f.ids.has('mbia-extension-session'), false);
+        assert.equal(f.destroy, null);
     }
 });
 
-test('login, assistant opening, manual editing and logout delegate to existing controls', () => {
+test('website reuses login, assistant, editing and logout without extension injection', () => {
     const f = fixture();
-    assert.equal(f.messages.at(-1).message.status, 'login');
+    assert.equal(f.observing, true);
+    assert(f.toolbar.children.includes(f.refresh), 'existing refresh button moves next to Limpiar');
     assert.equal(f.fab.clicks, undefined);
+    assert(f.doc.body.classList.contains('mbia-side-panel'));
     f.panel.show(); f.sync();
     assert.equal(f.fab.clicks, 1);
-    assert.equal(f.messages.at(-1).message.status, 'ready');
-    assert.equal(f.messages.at(-1).target, extOrigin);
+    assert.equal(f.ids.get('mbia-side-session').hidden, false);
     f.modal.hide(); f.manual.show(); f.sync();
-    assert.equal(f.fab.clicks, 1, 'never reopen over the manual form');
+    assert.equal(f.fab.clicks, 1, 'do not reopen over the existing edit form');
     f.manual.hide(); f.sync();
     assert.equal(f.fab.clicks, 2);
-    f.ids.get('mbia-extension-session').children[0].listeners.click();
-    assert.equal(f.logout.clicks, 1, 'session exit delegates to the existing TPV button');
+    f.ids.get('mbia-side-session').children[0].listeners.click();
+    assert.equal(f.logout.clicks, 1);
     f.panel.hide(); f.sync();
-    assert.equal(f.messages.at(-1).message.status, 'login');
-    assert.equal(f.ids.get('mbia-extension-session').hidden, true);
-    assert(f.messages.every(({ message }) => Object.keys(message).sort().join(',') === 'status,type'));
+    assert.equal(f.ids.get('mbia-side-session').hidden, true);
+    f.destroy();
+    assert(f.refreshParent.children.includes(f.refresh), 'destroy restores the original control');
+    assert.equal(f.disconnected, true);
 });
 
-test('Limpiar is the only parent command accepted by the TPV iframe', () => {
-    const f = fixture();
-    const clear = { clicks: 0, click() { this.clicks++; } };
-    f.ids.set('mbia-clear', clear);
-    const send = (source, origin, type) => f.windowEvents.message({ source, origin, data: { type } });
-    send({}, extOrigin, 'mbia-side-panel-clear');
-    send(f.win.parent, origin, 'mbia-side-panel-clear');
-    send(f.win.parent, extOrigin, 'mbia-side-panel-save');
-    assert.equal(clear.clicks, 0);
-    send(f.win.parent, extOrigin, 'mbia-side-panel-clear');
-    assert.equal(clear.clicks, 1);
-});
-
-test('side panel accepts only enum statuses from the exact owned iframe', () => {
-    const events = {};
-    const frame = { contentWindow: {}, src: origin + '/mi-barrio-tpv-celular/index.html?mbia_side_panel=1' };
-    const status = { textContent: 'initial', dataset: {} }, reload = { addEventListener() {} }, clear = { addEventListener() {} };
+test('extension reload controls only its own iframe; no message or tab listeners', () => {
+    const events = {}, timers = [];
+    const frame = { src: 'https://pedido-delivery.vercel.app/mi-barrio-tpv-celular/index.html?mbia_side_panel=1&mbia_api_panel=1',
+        addEventListener: (name, fn) => { events[name] = fn; } };
+    const status = { hidden: true, dataset: {} };
+    const reload = { addEventListener: (name, fn) => { events.reload = fn; } };
     vm.runInNewContext(read('sidepanel.js'), {
-        document: { getElementById: id => ({ assistant: frame, status, reload, clear })[id] },
-        window: { addEventListener: (event, callback) => { events[event] = callback; }, setTimeout() {}, confirm: () => false },
+        document: { getElementById: id => ({ assistant: frame, status, reload })[id] },
+        window: { confirm: () => true, setTimeout: fn => timers.push(fn) },
     });
-    const message = (o = origin, source = frame.contentWindow, value = 'ready') => events.message({
-        origin: o, source, data: { type: 'mbia-side-panel-status', status: value },
-    });
-    message('https://web.whatsapp.com'); message(origin, {}); message(origin, frame.contentWindow, '__proto__');
-    assert.equal(status.textContent, 'initial');
-    message();
-    assert.equal(status.textContent, '');
+    events.reload();
+    assert.equal(status.hidden, false);
+    events.load();
     assert.equal(status.hidden, true);
-});
-
-test('panel is disabled globally and enabled only on exact HTTPS WhatsApp origin', async () => {
-    const calls = [], callbacks = [], events = {};
-    const options = [];
-    const context = { console, URL,
-        chrome: { sidePanel: {
-            setPanelBehavior: async value => { calls.push(value); },
-            setOptions: async value => { options.push(value); },
-        }, tabs: {
-            query: async () => [{ id: 1, url: 'https://web.whatsapp.com/' }, { id: 2, url: 'https://other.example/' }],
-            get: async id => ({ id, url: 'https://other.example/' }),
-            onUpdated: { addListener: f => { events.updated = f; } },
-            onActivated: { addListener: f => { events.activated = f; } },
-        }, runtime: { onInstalled: { addListener: f => callbacks.push(f) }, onStartup: { addListener: f => callbacks.push(f) } } },
-    };
-    vm.runInNewContext(read('background.js'), context);
-    await context.configurePanel();
-    assert.equal(callbacks.length, 2);
-    assert.equal(calls[0].openPanelOnActionClick, true);
-    assert(options.some(o => !('tabId' in o) && o.enabled === false));
-    assert(options.some(o => o.tabId === 1 && o.enabled === true));
-    assert(options.some(o => o.tabId === 2 && o.enabled === false));
-    for (const url of ['https://web.whatsapp.com.evil.example/', 'http://web.whatsapp.com/', 'chrome://extensions/', 'https://pedido-delivery.vercel.app/']) {
-        assert.equal(context.isWhatsApp(url), false);
-    }
-    events.updated(1, { url: 'https://other.example/' }, {});
-    assert.equal(options.at(-1).enabled, false);
-    await events.activated({ tabId: 1 });
-    assert.equal(options.at(-1).enabled, false);
+    timers.forEach(fn => fn());
+    assert.equal(status.dataset.error, 'false');
+    const html = read('sidepanel.html');
+    assert.match(html, /mbia_api_panel=1/);
+    assert.doesNotMatch(html, /mbia_lab|assistant-frame|whatsapp-reader|whatsapp-compose/);
 });

@@ -20,7 +20,7 @@ for (const file of ['panel_nuevo.html', 'mi-barrio-tpv-celular/index.html']) {
             localCfg: { deliveryCobrar: cobrar, delivery: [{ max: 2, costo: 5000 }, { max: 4, costo: 9000 }] },
             nuevo: { tipo: 'delivery', envio: 0, envioManual: false, pizzas: [{ precio: 50000 }], extras: {}, sabores: [] },
             MENU: { extras: [] }, $: get, gs: n => String(n), clsOn: 'on', clsOff: 'off',
-            renderNuevoTotal() {}, esDelivery: false,
+            renderNuevoTotal() {}, esDelivery: false, edicionFormularioIA: null,
             linkMaps: value => value, coordsDeMaps: () => null, waNumero: value => value,
             nuevoMsg: (id, message) => { get(id).textContent = message; }
         });

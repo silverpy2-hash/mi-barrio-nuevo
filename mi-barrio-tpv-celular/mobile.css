@@ -948,6 +948,63 @@ body.tpv-mobile-ui #tpv-tools-grid .tpv-tool .tpv-icon {
    No fixed navigation, no body lock, no mobile spacing leaks upward.
    ========================================================================== */
 
+/* Website-owned layout for the independent extension iframe. */
+body.tpv-mobile-ui.mbia-side-panel { min-width: 0; padding: 0 !important; }
+body.mbia-side-panel #panel > :not(#mbia-modal),
+body.mbia-side-panel #mbia-fab { display: none !important; }
+body.mbia-side-panel #login { min-height: calc(100dvh - 44px); }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal {
+  padding: 0; bottom: 42px; background: var(--tpv-ivory); align-items: stretch;
+}
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-sheet {
+  max-width: none; max-height: none; height: 100%; border-radius: 0; box-shadow: none;
+}
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-head { padding: 3px 8px; gap: 6px; justify-content: flex-end; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-head > div { display: none; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal #mbia-clear { min-height: 28px; padding: 3px 8px; font-size: 11px; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-close { display: none; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-body { flex: 1; padding: 6px; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa { padding: 6px; margin-bottom: 6px; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-head { font-size: 12px; gap: 4px; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-count { font-size: 10px; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal #mbia-wa-refresh { min-height: 28px; padding: 3px 6px; font-size: 11px; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-head #mbia-wa-refresh { color: white; background: transparent; border-color: #ffffff70; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-status[data-tone=""] { display: none; }
+/* Three complete 68px rows + two 6px gaps; more contacts scroll inside. */
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-list { max-height: 216px; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-item {
+  box-sizing: border-box;
+  height: 68px;
+  padding: 5px 7px;
+  gap: 5px;
+}
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-open { gap: 2px; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-item-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 15px;
+}
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-item-top strong {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-item-top em { font-size: 10px; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-item-preview { font-size: 11px; line-height: 14px; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-wa-item-meta { flex-wrap: nowrap; gap: 3px; font-size: 10px; line-height: 13px; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal [data-mbia-wa-use-conv] { min-height: 26px; padding: 3px 5px; font-size: 10px; }
+body.mbia-side-panel #mbia-side-session {
+  position: fixed; bottom: 0; left: 0; right: 0; z-index: 100;
+  padding: 5px 10px; text-align: right; background: var(--tpv-ivory);
+}
+body.mbia-side-panel #mbia-side-session[hidden] { display: none; }
+body.mbia-side-panel #mbia-side-session button {
+  min-height: 30px; padding: 3px 10px; border: 1px solid #d6ccbd; border-radius: 8px;
+}
+
 @media (min-width: 900px) {
   body.tpv-mobile-ui {
     padding-bottom: 0 !important;
@@ -1426,6 +1483,220 @@ body.tpv-mobile-ui #mbia-modal .mbia-edit-controls { margin: 6px 0; }
 body.tpv-mobile-ui #mbia-modal .mbia-edit-controls summary { cursor: pointer; padding: 6px 0; font-size: 12px; font-weight: 700; }
 body.tpv-mobile-ui #mbia-modal #mbia-copy { width: 100%; margin-top: 5px; min-height: 40px; }
 
+/* Official YCloud WhatsApp inbox inside the IA modal. */
+body.tpv-mobile-ui #mbia-modal .mbia-wa {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 9px;
+  border: 1px solid var(--tpv-line);
+  border-radius: 12px;
+  background: #fffaf3;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-count {
+  flex: 1 1 auto;
+  font-size: 11.5px;
+  color: var(--tpv-ink-soft);
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-status {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--tpv-ink-soft);
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-status:empty {
+  display: none;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-status[data-tone="ok"] {
+  color: #1c6b3a;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-status[data-tone="warn"] {
+  color: #7a5a13;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-status[data-tone="error"] {
+  color: var(--tpv-danger);
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-list,
+body.tpv-mobile-ui #mbia-modal .mbia-wa-messages {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 300px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 3px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--tpv-line);
+  border-radius: 10px;
+  background: #ffffff;
+  color: var(--tpv-ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-item-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 2px 6px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-open {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+body.tpv-mobile-ui #mbia-modal [data-mbia-wa-use-conv] {
+  min-height: 30px;
+  padding: 4px 7px;
+  border-radius: 7px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-item-top em {
+  flex: 0 0 auto;
+  font-style: normal;
+  font-size: 11px;
+  color: var(--tpv-ink-soft);
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-item-preview {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--tpv-ink-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--tpv-ink-soft);
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-item-meta b {
+  color: var(--tpv-burgundy);
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-empty {
+  margin: 0;
+  padding: 6px 2px;
+  font-size: 12px;
+  color: var(--tpv-ink-soft);
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-chat-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-chat-head div {
+  display: grid;
+  min-width: 0;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-chat-head span {
+  font-size: 11px;
+  color: var(--tpv-ink-soft);
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-msg {
+  padding: 8px 10px;
+  border: 1px solid var(--tpv-line);
+  border-radius: 10px;
+  background: #ffffff;
+  font-size: 12.5px;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-msg.is-cliente {
+  border-left: 3px solid var(--tpv-blue);
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-msg.is-local {
+  border-left: 3px solid var(--tpv-line-strong);
+  background: #f6f3ee;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-msg.is-pending {
+  border-color: var(--tpv-gold);
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-msg-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 3px;
+  font-size: 10.5px;
+  color: var(--tpv-ink-soft);
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-msg-meta em {
+  font-style: normal;
+  font-weight: 700;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-msg p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-wa-msg a {
+  display: inline-block;
+  margin-top: 4px;
+  margin-right: 8px;
+  color: var(--tpv-blue);
+  font-size: 11.5px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+body.tpv-mobile-ui #mbia-modal #mbia-wa-use {
+  width: 100%;
+  min-height: 40px;
+}
+
 @media (min-width: 900px) {
   body.tpv-mobile-ui #mbia-fab {
     bottom: 24px;
@@ -1435,3 +1706,190 @@ body.tpv-mobile-ui #mbia-modal #mbia-copy { width: 100%; margin-top: 5px; min-he
     align-items: center;
   }
 }
+
+/* Supervised AI attention (YCloud + IA). Human approval is always required. */
+body.tpv-mobile-ui #mbia-modal .mbia-atencion {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 9px;
+  border: 1px solid var(--tpv-line);
+  border-radius: 12px;
+  background: #f7f4ff;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-config {
+  display: grid;
+  gap: 6px;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-check,
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-limit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--tpv-ink);
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-check input {
+  min-width: 20px;
+  min-height: 20px;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-limit {
+  justify-content: space-between;
+}
+
+body.tpv-mobile-ui #mbia-modal #mbia-atencion-limite {
+  width: 92px;
+  min-height: 38px;
+  padding: 4px 8px;
+  border: 1px solid var(--tpv-line-strong);
+  border-radius: 8px;
+  background: #ffffff;
+  font-size: 16px !important;
+  text-align: right;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-actions {
+  display: flex;
+  gap: 6px;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-actions .mbia-btn {
+  flex: 1 1 auto;
+  min-height: 40px;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-pedidos {
+  display: grid;
+  gap: 6px;
+  padding: 7px;
+  border: 1px solid var(--tpv-gold);
+  border-radius: 10px;
+  background: var(--tpv-gold-soft);
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-pedidos-title {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #7a5a13;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-pedido-web {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--tpv-line);
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-pedido-web div {
+  display: grid;
+  min-width: 0;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-pedido-web strong {
+  font-size: 12.5px;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-pedido-web em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: var(--tpv-ink-soft);
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-pedido-web p {
+  margin: 2px 0 0;
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--tpv-ink-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-pedido-web .mbia-btn {
+  min-height: 32px;
+  padding: 0 8px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-list {
+  display: grid;
+  gap: 6px;
+  max-height: 320px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-item {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--tpv-line);
+  border-radius: 10px;
+  background: #ffffff;
+  color: var(--tpv-ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-item.is-pending {
+  border-left: 3px solid var(--tpv-burgundy);
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-detail {
+  display: grid;
+  gap: 6px;
+}
+
+body.tpv-mobile-ui #mbia-modal #mbia-atencion-respuesta {
+  min-height: 110px;
+  font-size: 16px !important;
+}
+
+body.tpv-mobile-ui #mbia-modal #mbia-atencion-pedido-resumen {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+
+body.tpv-mobile-ui #mbia-modal #mbia-atencion-pedido-resumen div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+body.tpv-mobile-ui #mbia-modal #mbia-atencion-pedido-resumen strong {
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-detail-actions {
+  display: grid;
+  gap: 6px;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-atencion-detail-actions .mbia-btn {
+  width: 100%;
+}
+
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-atencion { padding: 6px; margin-bottom: 6px; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal #mbia-atencion-refresh,
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal #mbia-atencion-guardar,
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-atencion-actions .mbia-btn {
+  min-height: 28px;
+  padding: 3px 7px;
+  font-size: 11px;
+}
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-atencion-list { max-height: 240px; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-atencion-item { padding: 5px 7px; }
+body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-atencion-detail-actions .mbia-btn { min-height: 36px; font-size: 12px; }

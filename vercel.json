@@ -3,6 +3,9 @@
   "functions": {
     "api/mi-barrio-ia.js": {
       "maxDuration": 30
+    },
+    "api/ycloud-inbox.js": {
+      "maxDuration": 30
     }
   }
 }

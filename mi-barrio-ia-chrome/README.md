@@ -1,65 +1,61 @@
-# Mi Barrio IA — extensión privada de Chrome
+# Mi Barrio IA — panel lateral 1.1.3
 
-Panel lateral con el **asistente ya publicado**, su acceso Firebase, clientes,
-delivery, vista previa y confirmación mediante el alta existente. No modifica
-archivos del TPV ni necesita otro despliegue. Requiere Chrome 116+ de escritorio.
+Panel lateral nativo de Chrome que muestra el asistente existente del TPV.
+Las conversaciones llegan por YCloud → Firebase → `/api/ycloud-inbox`.
+Con el permiso único `sidePanel`, el panel se abre manualmente desde su icono y no comprueba la URL ni la pestaña activa. No lee mensajes ni modifica WhatsApp. La IA, el TPV y las integraciones no se modifican con esta actualización.
 
-## Instalar localmente
+## Antes de usar: seguridad del número
 
-1. Abrí `chrome://extensions` y activá **Modo de desarrollador**.
-2. Elegí **Cargar descomprimida** y seleccioná esta carpeta:
-   `F:\proyecto nuevo mi barrrio\mi-barrio-ia-chrome` (la que contiene `manifest.json`).
-3. Fijá **Mi Barrio IA** con la chincheta del menú de extensiones.
-4. Tocá su icono: se abre el panel lateral. Ingresá con el administrador del TPV
-   si aún no hay sesión. Nunca pegues claves de Anthropic/Firebase en la extensión.
-5. Abrí `https://web.whatsapp.com/`: el panel está habilitado **solo allí**;
-   en otras páginas se deshabilita. Copiá y pegá manualmente el pedido, usá
-   **🎤 Dictar** o pegá hasta dos capturas con Ctrl+V. Revisá el total y la
-   respuesta antes de confirmar.
+1. En `chrome://extensions/`, desactivá las versiones anteriores **Mi Barrio IA LAB**, **Mi Barrio IA 2** y cualquier otra extensión que lea o automatice WhatsApp. Revisá también otros perfiles de Chrome que uses.
+2. Esta actualización corresponde exclusivamente a la carpeta `mi-barrio-ia-chrome/`. No actualiza ni vuelve seguras las otras extensiones instaladas.
+3. No uses botones de lectura, pegado automático o envío de esas versiones antiguas.
 
-No requiere Chrome Web Store, ZIP, instalación de Node ni compilar archivos.
-Conservá la carpeta instalada; para actualizar archivos usá **Recargar** en
-`chrome://extensions`. El botón ↻ del panel **Actualizar** recarga la página.
-**Limpiar** descarta texto, capturas, borrador y respuesta sin tocar pedidos ni
-el contador de consumo. Versión 1.0.4: desde el mismo campo podés cobrar, cambiar
-estados, cancelar, consultar deudas y solicitar tickets/comandas. Chrome puede
-solicitar el permiso de pestañas solo para habilitar el panel según la URL, nunca
-para leer conversaciones.
+No se conoce la causa confirmada del bloqueo anterior del número. Eliminar acceso y automatización de WhatsApp Web elimina esos mecanismos de esta extensión, pero no garantiza que Meta nunca aplique restricciones por otros motivos. Las políticas y el uso de la API siguen siendo responsabilidad del negocio.
 
-## Acceso, dictado y privacidad
+## Instalar o recargar
 
-| Tema | Comportamiento |
-|------|----------------|
-| Sesión | El iframe abre `https://pedido-delivery.vercel.app/mi-barrio-tpv-celular/index.html`. Firebase verifica el mismo administrador. Chrome puede compartir la sesión de ese dominio gracias al permiso de host; si no, iniciá sesión dentro del panel. El endpoint se resuelve en ese mismo dominio: `https://pedido-delivery.vercel.app/api/mi-barrio-ia`. |
-| Pedidos | Son pedidos reales. Usa `ia.js`, el endpoint de Claude y `guardarNuevo()` ya existentes; no hay otro motor de precios ni otra escritura de pedidos. |
-| Credenciales | Las claves privadas siguen exclusivamente en Vercel. La extensión no extrae ni guarda contraseñas o tokens. **Cerrar sesión de Mi Barrio** delega en el botón de salida existente y puede cerrar también la sesión compartida del TPV en este navegador. |
-| Permisos | `sidePanel`, `tabs` (solo para comprobar la URL de la pestaña) y el dominio de Mi Barrio. No lee títulos ni almacena URLs; no solicita cookies, `activeTab`, `scripting`, capturas, lectura del portapapeles ni permisos de host para WhatsApp. Las capturas se pegan manualmente en el campo; **Copiar respuesta** solo escribe texto previa pulsación del botón. |
-| Adaptador | El único script de contenido está limitado a la URL del TPV y solo se activa dentro del iframe de esta extensión con `mbia_side_panel=1`. Oculta la navegación y abre el asistente; no cambia Firebase ni lee campos. El TPV normal permanece intacto. |
-| Voz | Reutiliza el reconocimiento de voz del TPV; se inicia únicamente al tocar Dictar. El iframe permite solicitar micrófono, pero la disponibilidad/permiso depende de Chrome y del equipo. Si se bloquea, autorizá el micrófono en **Abrir TPV** o usá dictado del sistema (Windows: `Win+H`) sobre el campo de texto. No graba conversaciones ni captura audio de pestañas. |
+1. Abrí `chrome://extensions/` y activá **Modo de desarrollador**.
+2. Si ya cargaste esta misma carpeta, pulsá **Recargar** en **Mi Barrio IA**. Si no, elegí **Cargar descomprimida** y seleccioná `mi-barrio-ia-chrome/`.
+3. Verificá la versión **1.1.3**. El manifiesto declara únicamente `"permissions": ["sidePanel"]`; no pide `tabs`, acceso a sitios ni permisos de inyección.
+4. Cerrá completamente las ventanas de Chrome y volvé a abrirlo después de actualizar desde la versión antigua: así no quedan paneles ni configuraciones de pestañas antiguos en esa sesión.
+5. Pulsá el icono de **Mi Barrio IA** para abrir el panel lateral (por ejemplo, junto a WhatsApp Web). En la configuración de apariencia de Chrome podés elegir mostrar el panel a la derecha. Si persiste un panel global antiguo tras reiniciar Chrome, quitá únicamente esta extensión y volvé a cargar la misma carpeta descomprimida.
+6. Iniciá sesión con el login normal del TPV. Puede ser necesario volver a iniciar sesión dentro del panel; la extensión no copia sesiones ni credenciales desde otra pestaña.
 
-La extensión no lee conversaciones, no detecta contactos de WhatsApp, no toma
-capturas por sí misma y no envía mensajes. La página activa nunca se entrega al
-asistente. El texto que pegues/dictes y las capturas que pegues manualmente se
-procesan por el endpoint existente al tocar **Interpretar**; las imágenes se
-comprimen en el navegador, se envían como máximo dos por consulta y no se
-guardan. Cerrar el panel puede descartar su borrador; no crea un pedido.
+Esta actualización es local a la extensión: no requiere despliegue ni cambios en el TPV alojado, Firebase, YCloud o cabeceras de seguridad. Las carpetas antiguas se conservan hasta confirmar cuáles retirar.
 
-## Comprobar en Chrome (manual)
+## Uso
 
-- [ ] En WhatsApp Web abrir el panel e iniciar sesión; al cambiar a otra página debe deshabilitarse.
-- [ ] Escribir/dictar un pedido y seleccionar un cliente si hay coincidencias.
-- [ ] Pegar hasta dos capturas con Ctrl+V, quitar una con **×** y rechazar la tercera.
-- [ ] Revisar ubicación, delivery, pago pendiente, total y tiempo estimado.
-- [ ] Probar **Copiar respuesta**, editar minutos y confirmar; debe decir **Pedido confirmado** y conservar la respuesta.
-- [ ] Tocar **Limpiar** y verificar que no borre pedidos ni el contador de consumo.
-- [ ] Probar **Editar en formulario** y volver al asistente al cerrar el formulario.
-- [ ] Confirmar solo un pedido de prueba autorizado; comprobarlo en el TPV.
-- [ ] Abrir el TPV normal y comprobar que conserva su interfaz habitual.
+1. Abrí la bandeja **WhatsApp** del asistente y pulsá **Actualizar**.
+2. Seleccioná una conversación recibida por la API y elegí **Usar conversación en la IA**.
+3. Interpretá, revisá y, si corresponde, usá **Editar en formulario**.
+4. Confirmá con el botón normal del asistente. Se conservan sus validaciones y permisos.
+5. Pulsá **Copiar respuesta**. Si querés responder por WhatsApp Web, pegá y enviá vos manualmente. La extensión no lo hace.
 
-Si el sitio no carga, revisá conexión, acceso al dominio en los permisos de la
-extensión y posibles restricciones de iframe de Vercel. Usá **Abrir TPV** como
-alternativa; no desactives protecciones ni publiques claves para solucionarlo.
+## Límites comprobables
 
-Verificación local sin Firebase/Claude: `node --test tests/mi-barrio-ia-chrome.test.mjs`
-desde la raíz del repositorio. La instalación real, sesión y micrófono requieren
-comprobación en Chrome; los tests simulados no sustituyen esa prueba.
+| Elemento | Estado |
+|---|---|
+| Permisos de extensión | Solo `sidePanel` |
+| Permisos de sitios obligatorios u opcionales | Ninguno |
+| `tabs`, `activeTab`, `scripting`, `debugger`, `webRequest`, cookies | No usados |
+| Content scripts, inyección, lector o pegado en WhatsApp | No incluidos |
+| Detección de pestaña/página principal | Ninguna; el panel solo se controla desde su propio icono |
+| Datos y sesión | Solo el sitio del TPV, dentro de su propio iframe |
+| Claves privadas | No incluidas; permanecen en el servidor |
+| CSP/cabeceras del sitio | No se modifican ni se evaden |
+
+El iframe solo puede cargar `https://pedido-delivery.vercel.app`. Su permiso de micrófono y escritura del portapapeles pertenece al sitio embebido para el dictado y **Copiar respuesta**; no concede lectura del portapapeles ni acceso a WhatsApp. No hay puente de mensajes entre la extensión y el sitio.
+
+## Verificación manual en Chrome
+
+- [ ] Desactivar las extensiones LAB/IA 2 anteriores y reiniciar Chrome.
+- [ ] Sin WhatsApp Web abierto, comprobar que el icono abre el panel lateral (el panel no depende de la URL activa).
+- [ ] Abrir WhatsApp Web y comprobar que el icono permite abrir el asistente.
+- [ ] Ver el login normal y, al ingresar, el asistente compacto con la bandeja API.
+- [ ] Actualizar y seleccionar una conversación existente; interpretar y abrir/cancelar la edición.
+- [ ] Confirmar solo un pedido real autorizado: no confirmar pedidos de prueba en producción.
+- [ ] Copiar una respuesta: debe quedar en el portapapeles, sin pegado ni envío automático.
+- [ ] Cambiar de pestaña o navegar a otro sitio: la extensión no lee la URL ni la página de la pestaña activa.
+
+Pruebas automatizadas: `node --test tests/mi-barrio-ia-chrome.test.mjs`.
+Incluyen el permiso único `sidePanel`, ausencia de acceso a pestañas/sitios/inyección, habilitación del panel lateral sin inspeccionar URLs y reutilización del login/edición. No sustituyen la prueba de una extensión instalada en Chrome ni una sesión real del administrador.

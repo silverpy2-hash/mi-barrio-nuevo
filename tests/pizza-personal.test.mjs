@@ -76,7 +76,7 @@ for (const file of ['panel_nuevo.html', 'mi-barrio-tpv-celular/index.html']) {
         assert.equal(catalog.tamanos.find(t => t.id === 'personal').limite, 1);
         const raw = { accion: 'pedido', tipo: 'retiro', cliente: { nombre: 'Prueba' },
             pizzas: [{ tamano: 'personal', sabores: ['Suprema'], borde: true, cantidad: 2 }],
-            extras: [], entrada: 'nuevo', descuento: { tipo: 'ninguno' }, faltantes: [] };
+            extras: [], entrada: 'nuevo', descuento: { tipo: 'ninguno' }, faltantes: [], bloqueantes: [] };
         const prepare = () => prepararBorrador({ raw, menu: p.menu, mesas: [], clientes: [], tramos: [],
             helpers: { nuevoCat: p.c.nuevoCat, nuevoPrecio: p.c.nuevoPrecio, waNumero: () => '',
                 linkMaps: () => '', coordsDeMaps: () => null, linkDeCoords: () => '' } });

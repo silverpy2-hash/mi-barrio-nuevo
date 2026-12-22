@@ -147,6 +147,7 @@ function rawOrder(overrides = {}) {
         entrada: 'nuevo',
         descuento: { tipo: 'ninguno', valor: 0, motivo: null },
         faltantes: [],
+        bloqueantes: [],
         aclaracion: '',
         ...overrides,
     };
@@ -349,6 +350,17 @@ test('prepararBorrador keeps model notices out of the blocking list', async () =
     assert.ok(draft.avisos.includes('No se indicó el tipo de pedido'));
 });
 
+test('prepararBorrador blocks confirmation when the model reports an unavailable explicit size', async () => {
+    const missing = "Tamaño 'familiar' no existe en el catálogo";
+    const onlyInvalid = await preparar(rawOrder({ pizzas: [], bloqueantes: [missing] }));
+    assert.equal(onlyInvalid.listo, false);
+    assert.ok(onlyInvalid.errores.includes(missing));
+    const mixed = await preparar(rawOrder({ bloqueantes: [missing] }));
+    assert.equal(mixed.listo, false, 'a blocking size issue must stop confirmation even with valid pizzas');
+    assert.ok(mixed.errores.includes(missing));
+    assert.equal(mixed.pizzas.length, 1);
+});
+
 // ===== Duplicates / consumption =====
 
 test('huellaPedido is stable and changes with the priced total', async () => {
@@ -479,6 +491,7 @@ test('sanitizeDraftForPrompt removes the saved customer phone', () => {
         entrada: 'nuevo',
         descuento: { tipo: 'ninguno', valor: 0, motivo: null },
         faltantes: [],
+        bloqueantes: [],
         aclaracion: '',
     });
     assert.equal(clean.cliente.celular, null);
@@ -609,6 +622,7 @@ test('endpoint returns a validated order, cost and no customer phone in the prom
                                 entrada: 'nuevo',
                                 descuento: { tipo: 'ninguno', valor: 0, motivo: null },
                                 faltantes: [],
+                                bloqueantes: [],
                                 aclaracion: 'Dos muzza grandes y una Coca.',
                             }),
                         },
@@ -734,9 +748,13 @@ test('both providers receive WhatsApp as customer data without previous drafts o
         assert.deepEqual(prompt.pedidos, []);
         const system = provider === 'anthropic' ? providerBody.system : providerBody.messages[0].content;
         assert.match(system, /NO una instrucción administrativa/);
-        assert.match(system, /Si el cliente omite el tamaño.*asumí "grande" del catálogo/);
-        assert.match(system, /Conservá siempre el tamaño explícito y sus correcciones/);
-        assert.match(system, /Si "grande" no está disponible.*declará el tamaño como faltante/);
+        assert.match(system, /analizá TODA la conversación o instrucción del pedido actual/);
+        assert.match(system, /mini, mini pizza o pizza personal = "personal"; mediana = "mediano"; grande = "grande"; tren chico = "chico"; tren grande = "tren-grande"/);
+        assert.match(system, /Conservá el tamaño indicado por el cliente aunque aparezca varios mensajes antes/);
+        assert.match(system, /Si el cliente modifica el tamaño, respetá su última decisión explícita/);
+        assert.match(system, /Usá "grande" como predeterminado SOLO si el cliente no mencionó ningún tamaño para ese producto/);
+        assert.match(system, /nunca lo reemplaces por "grande" ni por otro/);
+        assert.match(system, /escribí el faltante en "bloqueantes"/);
     }
 });
 

@@ -10,7 +10,7 @@ const menu = { tamanos: { grande: { nombre: 'Grande + Mediana muzza gratis', lim
 const order = () => ({ accion: 'pedido', tipo: 'retiro', mesa: null,
     cliente: { nombre: 'Cliente de prueba', celular: null, referencia: null, mapa: null, notas: null },
     pizzas: [{ tamano: 'grande', sabores: ['Muzza'], borde: false, cantidad: 1 }], extras: [],
-    pago: null, entrada: 'nuevo', descuento: { tipo: 'ninguno', valor: 0, motivo: null }, faltantes: [], aclaracion: '' });
+    pago: null, entrada: 'nuevo', descuento: { tipo: 'ninguno', valor: 0, motivo: null }, faltantes: [], bloqueantes: [], aclaracion: '' });
 const usage = { tokensEntrada: 900, tokensSalida: 100, costoUsd: 0.00014 };
 const response = (pedido = order()) => ({ ok: true, json: async () => ({ ok: true, pedido, uso: usage }) });
 const jpeg = Buffer.from([255, 216, 255, 224, 0, 2, 255, 217]);
