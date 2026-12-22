@@ -90,7 +90,8 @@ async function reservarConsulta(fb, fetchFn, job, conv, id, token, now) {
         const denied = ai.permisoAutomatico(config, conversation, { iaGeneracion: conv.iaGeneracion }, now());
         if (denied || current?.revision !== job.revision || current.disponibleEn > now() ||
             control?.token !== token || control.venceEn <= now() || conversation.iaEnvioPendiente ||
-            (Number(conversation.iaPedidoCerradoEn) || 0) !== (Number(conv.iaPedidoCerradoEn) || 0)) {
+            (Number(conversation.iaPedidoCerradoEn) || 0) !== (Number(conv.iaPedidoCerradoEn) || 0) ||
+            (Number(conversation.iaReiniciadoEn) || 0) !== (Number(conv.iaReiniciadoEn) || 0)) {
             return { result: { code: denied || 'trabajo_obsoleto' } };
         }
         if (cached) return { result: { cached } };

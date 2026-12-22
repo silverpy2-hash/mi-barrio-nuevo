@@ -193,9 +193,14 @@ function contextoAutomatico(messages, conversation, nowMs) {
     const dia = diaAtencion(nowMs);
     const desde = Number(conversation.iaDesde) || 0;
     const cerrado = Number(conversation.iaPedidoCerradoEn) || 0;
+    // iaReiniciadoEn is a hard operator cut: every message created at or before
+    // the reset is ignored, even if it is still pending, so Claude never reuses
+    // previous flavors, addresses, modes or drafts after "Reiniciar IA".
+    const reiniciado = Number(conversation.iaReiniciadoEn) || 0;
     let active = messages.filter(m => m.fechaMs >= desde && m.creadoEn >= desde &&
         m.fechaMs <= nowMs && m.creadoEn <= nowMs && diaAtencion(m.fechaMs) === dia &&
-        diaAtencion(m.creadoEn) === dia && (!cerrado || m.fechaMs > cerrado && m.creadoEn > cerrado));
+        diaAtencion(m.creadoEn) === dia && (!cerrado || m.fechaMs > cerrado && m.creadoEn > cerrado) &&
+        (!reiniciado || m.fechaMs > reiniciado && m.creadoEn > reiniciado));
     let cut = 0;
     let reinicio = null;
     for (let i = 0; i < active.length; i++) {
@@ -1738,9 +1743,12 @@ async function reiniciar(fb, fetchFn, body = {}, nowMs = Date.now()) {
             updateWrite(fb, path, {
                 iaGeneracion: newGeneracion,
                 iaPedidoCerradoEn: nowMs,
+                iaReiniciadoEn: nowMs,
+                iaPedidoListo: null,
+                iaPedidoWebPendiente: false,
                 iaEstado: 'reiniciado',
                 iaActualizadaEn: nowMs,
-            }, { mask: ['iaGeneracion', 'iaPedidoCerradoEn', 'iaEstado', 'iaActualizadaEn'] }),
+            }, { mask: ['iaGeneracion', 'iaPedidoCerradoEn', 'iaReiniciadoEn', 'iaPedidoListo', 'iaPedidoWebPendiente', 'iaEstado', 'iaActualizadaEn'] }),
             updateWrite(fb, `${COLA}/${id}`, { pendiente: false, revision: newGeneracion }, { mask: ['pendiente', 'revision'] }),
         ];
         for (const sug of suggestions) {
@@ -1754,7 +1762,7 @@ async function reiniciar(fb, fetchFn, body = {}, nowMs = Date.now()) {
             }
         }
         await commit(fb, writes, { fetchFn, transaction });
-        return { status: 200, body: { ok: true, conversacion: { id, iaGeneracion: newGeneracion, iaPedidoCerradoEn: nowMs } } };
+        return { status: 200, body: { ok: true, conversacion: { id, iaGeneracion: newGeneracion, iaPedidoCerradoEn: nowMs, iaReiniciadoEn: nowMs, iaPedidoListo: null } } };
     } catch (error) {
         await rollback(fb, transaction, { fetchFn });
         throw error;

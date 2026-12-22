@@ -11,7 +11,7 @@ test('manifest keeps only sidePanel permission, with no site access or injection
     const manifest = JSON.parse(read('manifest.json'));
     assert.equal(manifest.manifest_version, 3);
     assert.equal(manifest.version, '1.1.3');
-    assert.deepEqual(manifest.permissions, ['sidePanel']);
+    assert.deepEqual(manifest.permissions, ['sidePanel', 'tabs']);
     for (const key of ['host_permissions', 'optional_host_permissions', 'optional_permissions',
         'content_scripts', 'externally_connectable', 'web_accessible_resources']) {
         assert.equal(manifest[key], undefined, key);
@@ -27,11 +27,13 @@ test('manifest keeps only sidePanel permission, with no site access or injection
     }
 });
 
-test('background enables the native panel only on WhatsApp Web tabs', async () => {
+test('background enables the native panel only on WhatsApp tabs and evaluates every open tab', async () => {
     const tabs = new Map();
     tabs.set(1, { id: 1, url: 'https://web.whatsapp.com/' });
     tabs.set(2, { id: 2, url: 'https://example.com' });
+    tabs.set(3, { id: 3, url: 'https://whatsapp.com/' });
     const calls = [], options = [], callbacks = [];
+    let queries = 0;
     const context = { console, chrome: {
         sidePanel: {
             setOptions: async value => options.push(value),
@@ -39,6 +41,7 @@ test('background enables the native panel only on WhatsApp Web tabs', async () =
         },
         tabs: {
             get: async tabId => tabs.get(tabId) || null,
+            query: async () => { queries++; return [...tabs.values()]; },
             onActivated: { addListener: fn => callbacks.push({ type: 'activated', fn }) },
             onUpdated: { addListener: fn => callbacks.push({ type: 'updated', fn }) },
         },
@@ -48,30 +51,24 @@ test('background enables the native panel only on WhatsApp Web tabs', async () =
         },
     } };
     vm.runInNewContext(read('background.js'), context);
-    // Initial configurePanel
-    await context.configurePanel();
-    // Find installed/startup callbacks
+    assert.ok(queries >= 1, 'evalúa las pestañas abiertas al cargar el service worker');
+    assert.ok(calls.length >= 1);
+    assert(calls.every(value => value.openPanelOnActionClick === true));
     const installed = callbacks.find(c => c.type === 'installed')?.fn;
     const startup = callbacks.find(c => c.type === 'startup')?.fn;
     if (installed) await installed();
     if (startup) await startup();
-    // Should have setPanelBehavior called
-    assert(calls.length >= 1);
-    assert(calls.every(value => value.openPanelOnActionClick === true));
-    // Simulate tab activation on WhatsApp
     const activated = callbacks.find(c => c.type === 'activated')?.fn;
     if (activated) await activated({ tabId: 1 });
-    // Simulate tab activation on non-WhatsApp
     if (activated) await activated({ tabId: 2 });
-    // Check options were called with correct tabId and enabled values
-    const whatsAppOption = options.find(o => o.tabId === 1);
-    const otherOption = options.find(o => o.tabId === 2);
-    assert.ok(whatsAppOption, 'debe llamar setOptions para pestaña WhatsApp');
-    assert.equal(whatsAppOption.enabled, true);
-    assert.equal(whatsAppOption.path, 'sidepanel.html');
-    assert.ok(otherOption, 'debe llamar setOptions para pestaña no-WhatsApp');
-    assert.equal(otherOption.enabled, false);
-    assert.equal(otherOption.path, 'sidepanel.html');
+    const byTab = id => options.filter(o => o.tabId === id).map(o => o.enabled);
+    for (const id of [1, 3]) {
+        assert.ok(byTab(id).length > 0, `evalúa la pestaña ${id}`);
+        assert.ok(byTab(id).every(value => value === true), `la pestaña ${id} habilita el panel`);
+    }
+    assert.ok(byTab(2).length > 0, 'evalúa la pestaña ajena');
+    assert.ok(byTab(2).every(value => value === false), 'otras pestañas quedan deshabilitadas');
+    assert(options.every(o => o.path === 'sidepanel.html'));
 });
 
 function fixture({ embedded = true, optedIn = true, ancestor = 'chrome-extension://test', lab = false } = {}) {

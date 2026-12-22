@@ -1190,7 +1190,7 @@ export function createMiBarrioIA(context = {}) {
             const id = String(item.id || '');
             const nombre = item.nombre || 'Cliente';
             const status = item.iaPedidoListo ? 'Pedido listo' : item.iaPedidoWebPendiente ? 'Pedido web' : needsReview(item) ? 'Revisión humana' :
-                ({ respondida: 'Respondido', pedido_confirmado: 'Confirmado', sin_respuesta: 'Al día', respuesta_cancelada: 'Cancelada' }[item.iaEstado] || (item.iaActiva ? 'En atención' : 'Manual'));
+                ({ respondida: 'Respondido', pedido_confirmado: 'Confirmado', sin_respuesta: 'Al día', respuesta_cancelada: 'Cancelada', reiniciado: 'Reiniciado' }[item.iaEstado] || (item.iaActiva ? 'En atención' : 'Manual'));
             const tienePendiente = needsReview(item) || item.iaEstado === 'procesando' || item.iaEstado === 'respuesta_preparada';
             return `<article class="mbia-auto-conversation${id === asistenteConversacionId ? ' is-selected' : ''}"><div class="mbia-auto-avatar" aria-hidden="true">${esc(String(nombre).slice(0, 1).toUpperCase())}</div><div class="mbia-auto-person"><div class="mbia-auto-person-head"><strong>${esc(nombre)}</strong><span class="mbia-auto-badge${needsReview(item) ? ' needs-review' : ''}">${esc(status)}</span></div>` +
                 `<span class="mbia-wa-item-preview">${esc(item.ultimoMensaje || '[Mensaje]')}</span><span class="mbia-wa-item-meta">${esc(item.telefono || '+' + id)}</span></div>` +
@@ -2975,22 +2975,33 @@ export function createMiBarrioIA(context = {}) {
             const reiniciar = event.target.closest?.('[data-mbia-asistente-reiniciar]');
             if (reiniciar) {
                 const id = reiniciar.dataset.mbiaAsistenteReiniciar;
-                if (!confirm('¿Reiniciar la IA para esta conversación? Se descartarán los borradores pendientes y se limpiará la cola, pero la IA seguirá activada.')) return;
+                if (typeof win.confirm === 'function' && !win.confirm('¿Reiniciar la IA para esta conversación? Se descarta el pedido pendiente y los borradores, se limpia la cola y la IA solo mirará mensajes nuevos. La conversación sigue activada.')) return;
                 reiniciar.disabled = true;
                 try {
                     const result = await llamarInbox({ accion: 'atencion_reiniciar', conversacionId: id });
                     if (result.ok) {
-                        setStatus('IA reiniciada para esta conversación.', 'ok');
+                        const selected = sugerenciaSeleccionada();
+                        if (selected && selected.conversacionId === id) {
+                            atencion.seleccionadaId = null;
+                            atencion.edicion = '';
+                            $('mbia-asistente-empty').innerHTML = asistenteEmptyHtml;
+                        }
+                        asistenteConversacionId = null;
                         await cargarAtencion({ silencioso: true });
                         await refrescarWhatsapp();
+                        setWaStatus('IA reiniciada: el pedido pendiente se descartó y solo se atenderán los mensajes nuevos de esta conversación.', 'ok');
+                        renderAsistente();
                     } else {
-                        setStatus(result.error || 'No se pudo reiniciar la IA.', 'error');
+                        setWaStatus(result.error || 'No se pudo reiniciar la IA.', 'error');
+                        renderAsistente();
                     }
                 } catch (e) {
-                    setStatus(e.message || 'Error al reiniciar la IA.', 'error');
+                    setWaStatus(e.message || 'Error al reiniciar la IA.', 'error');
+                    renderAsistente();
                 } finally {
                     reiniciar.disabled = false;
                 }
+                return;
             }
         });
 

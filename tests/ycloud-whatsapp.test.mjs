@@ -2315,12 +2315,20 @@ test('automática: reiniciar descarta borradores, limpia cola, renueva generaci�
     const sugerencia = f.store.findByField(atencionModule.SUGGESTIONS, 'conversacionId', f.id);
     assert.ok(sugerencia, 'se creó una sugerencia');
     const sugerenciaId = sugerencia.id;
+    // A ready order is what the card shows before resetting
+    f.store.seed(`${CONVERSATIONS}/${f.id}`, { ...f.conv(), iaPedidoListo: sugerenciaId });
+    assert.equal(f.conv().iaPedidoListo, sugerenciaId);
     // Now reiniciar using the server function directly
     const reiniciar = await atencionModule.reiniciar(f.fb, f.fetchFn, { conversacionId: f.id }, f.now());
     assert.equal(reiniciar.status, 200);
     assert.ok(reiniciar.body.conversacion.iaGeneracion);
     assert.ok(reiniciar.body.conversacion.iaPedidoCerradoEn);
     assert.notEqual(reiniciar.body.conversacion.iaGeneracion, oldGeneracion);
+    // The card no longer offers the previous pending order
+    assert.equal(f.conv().iaPedidoListo, null);
+    assert.equal(f.conv().iaPedidoWebPendiente, false);
+    assert.equal(f.conv().iaReiniciadoEn, f.now());
+    assert.equal(f.conv().iaEstado, 'reiniciado');
     // Check that iaActiva is still true in the conversation
     assert.equal(f.conv().iaActiva, true);
     // Check that suggestion is cancelled
@@ -2335,6 +2343,33 @@ test('automática: reiniciar descarta borradores, limpia cola, renueva generaci�
     assert.ok(mensaje, 'mensaje original sigue en el historial');
     // Next turno should be sin_trabajo (no pending work)
     assert.equal((await f.turno()).estado, 'sin_trabajo');
+});
+
+test('automática: reiniciar corta el contexto y Claude solo ve los mensajes posteriores al sello', async () => {
+    const f = await automaticFixture({ provider: 'anthropic' });
+    await f.receive('Quiero una pizza grande de muzzarella con jamón');
+    f.advance();
+    assert.equal((await f.turno()).estado, 'respuesta_preparada');
+    assert.equal((await f.turno()).estado, 'respondida');
+    const llamadasAntes = f.calls.ai.length;
+    const reiniciadoEn = f.now();
+    const reset = await atencionModule.reiniciar(f.fb, f.fetchFn, { conversacionId: f.id }, reiniciadoEn);
+    assert.equal(reset.status, 200);
+    // No new messages: the old pending ones are ignored, so Claude is not called.
+    f.advance(5000);
+    assert.equal((await f.turno()).estado, 'sin_trabajo');
+    assert.equal(f.calls.ai.length, llamadasAntes);
+    // A message sent after the reset is the only context Claude receives.
+    f.advance(1);
+    await f.receive('Hola, ¿hasta qué hora atienden?');
+    f.advance(colaModule.AGRUPAR_MS);
+    assert.equal((await f.turno()).estado, 'respuesta_preparada');
+    assert.equal(f.calls.ai.length, llamadasAntes + 1);
+    const payload = JSON.parse(f.calls.ai.at(-1).body.messages[0].content);
+    assert.equal(payload.mensajes_nuevos.length, 1);
+    assert.match(payload.mensajes_nuevos[0].texto, /hasta qué hora/);
+    assert.doesNotMatch(JSON.stringify(payload.mensajes_nuevos), /muzzarella|jamón/i);
+    assert.doesNotMatch(payload.conversacion_reciente, /muzzarella|jamón/i);
 });
 
 // ===== Frontend summary and local storage =====
@@ -2996,6 +3031,43 @@ test('Asistente: interruptor general se guarda directamente sin habilitar conver
     assert.equal(f.calls.inbox.filter(call => call.accion === 'atencion_config').length, 1);
     assert.equal(f.calls.inbox.some(call => call.accion === 'atencion_conversacion'), false);
     assert.equal(f.calls.ia.length, 0);
+});
+
+test('Asistente: Reiniciar IA descarta el pedido listo sin apagar la conversación', async () => {
+    const sim = createInboxSim();
+    sim.addConversation('595981111111', { nombre: 'Ana' });
+    const handle = sim.handle;
+    sim.handle = async body => {
+        if (body.accion === 'atencion_reiniciar') {
+            sim.calls.push(body);
+            return { status: 200, body: { ok: true, conversacion: { id: body.conversacionId, iaPedidoListo: null } } };
+        }
+        const result = await handle(body);
+        if (body.accion === 'listar') {
+            result.body.conversaciones = result.body.conversaciones.map(c => ({
+                ...c, iaActiva: true, iaPedidoListo: 'b'.repeat(64), iaEstado: 'pedido_listo',
+            }));
+        }
+        return result;
+    };
+    const f = frontendFixture({ inbox: sim });
+    f.ia.open();
+    f.nodes.get('mbia-tab-asistente').emit('click');
+    await f.settle();
+    const list = f.nodes.get('mbia-asistente-list');
+    assert.match(list.innerHTML, /Revisar pedido/);
+    assert.match(list.innerHTML, /data-mbia-asistente-reiniciar="595981111111"/);
+    await list.emit('click', { target: {
+        closest: selector => selector === '[data-mbia-asistente-reiniciar]'
+            ? { dataset: { mbiaAsistenteReiniciar: '595981111111' }, disabled: false } : null,
+    } });
+    await f.settle();
+    const reinicio = f.calls.inbox.find(call => call.accion === 'atencion_reiniciar');
+    assert.ok(reinicio, 'el botón pide el reinicio al servidor');
+    assert.equal(reinicio.conversacionId, '595981111111');
+    assert.equal(f.calls.inbox.some(call => call.accion === 'atencion_conversacion'), false,
+        'reiniciar nunca cambia el interruptor individual');
+    assert.match(f.nodes.get('mbia-asistente-status').textContent, /IA reiniciada/);
 });
 
 test('TPV: siguiente envío a los 100ms y sondeo de cuatro segundos, siempre sin solaparse', async () => {
