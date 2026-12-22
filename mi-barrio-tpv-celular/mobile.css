@@ -1140,6 +1140,30 @@ body.tpv-mobile-ui #mbia-modal .mbia-body {
   overscroll-behavior: contain;
 }
 
+body.tpv-mobile-ui #mbia-modal .mbia-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--tpv-line-strong);
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-tabs button {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  font-size: 11px;
+}
+
+body.tpv-mobile-ui #mbia-modal .mbia-tabs [aria-selected="true"] {
+  background: var(--tpv-burgundy);
+  color: white;
+}
+
+body.tpv-mobile-ui #mbia-manual-panel[hidden],
+body.tpv-mobile-ui #mbia-asistente-panel[hidden] {
+  display: none !important;
+}
+
 body.tpv-mobile-ui #mbia-modal .mbia-note {
   margin: 0 0 10px;
   font-size: 12px;
@@ -1893,3 +1917,125 @@ body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-atencion-actions .mbia-btn 
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-atencion-list { max-height: 240px; }
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-atencion-item { padding: 5px 7px; }
 body.tpv-mobile-ui.mbia-side-panel #mbia-modal .mbia-atencion-detail-actions .mbia-btn { min-height: 36px; font-size: 12px; }
+
+/* Automation workspace only. The manual IA sheet keeps its existing geometry. */
+body.tpv-mobile-ui #mbia-mode-tabs[hidden] { display: none !important; }
+body.tpv-mobile-ui #mbia-modal.mbia-automation-view { align-items: center; padding: 20px; }
+body.tpv-mobile-ui #mbia-modal.mbia-automation-view .mbia-sheet {
+  max-width: 1120px;
+  height: min(90dvh, 920px);
+  max-height: calc(100dvh - 40px);
+}
+body.tpv-mobile-ui #mbia-modal.mbia-automation-view .mbia-body {
+  flex: 1;
+  min-height: 0;
+  padding: 20px;
+  background: #f6f7f9;
+}
+body.tpv-mobile-ui #mbia-asistente-panel { color: #20252d; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-eyebrow {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .14em;
+  color: #767c85;
+}
+body.tpv-mobile-ui #mbia-asistente-panel h3 { margin: 5px 0; font-size: 23px; letter-spacing: -.025em; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-top p { margin: 0; color: #69717c; font-size: 13px; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-power { padding: 10px 12px; border: 1px solid #e2e5e9; border-radius: 12px; background: white; }
+body.tpv-mobile-ui #mbia-asistente-panel input[role="switch"] {
+  appearance: none;
+  position: relative;
+  width: 38px;
+  min-width: 38px;
+  height: 23px;
+  min-height: 23px;
+  margin: 0;
+  border: 0;
+  border-radius: 99px;
+  background: #cbd0d8;
+  cursor: pointer;
+}
+body.tpv-mobile-ui #mbia-asistente-panel input[role="switch"]::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 3px #0002;
+}
+body.tpv-mobile-ui #mbia-asistente-panel input[role="switch"]:checked { background: #277352; }
+body.tpv-mobile-ui #mbia-asistente-panel input[role="switch"]:checked::after { transform: translateX(15px); }
+body.tpv-mobile-ui #mbia-asistente-panel input[role="switch"]:disabled { opacity: .5; cursor: wait; }
+body.tpv-mobile-ui #mbia-asistente-panel :focus-visible { outline: 2px solid var(--tpv-burgundy); outline-offset: 3px; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 14px;
+  color: #68717d;
+  font-size: 12px;
+}
+body.tpv-mobile-ui #mbia-asistente-panel #mbia-auto-status { flex: 1; min-width: 180px; margin: 0; font-size: 12px; }
+body.tpv-mobile-ui #mbia-asistente-panel #mbia-auto-status::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: #9ca3af; }
+body.tpv-mobile-ui #mbia-asistente-panel #mbia-auto-status[data-state="sin_trabajo"]::before,
+body.tpv-mobile-ui #mbia-asistente-panel #mbia-auto-status[data-state="respondida"]::before { background: #277352; }
+body.tpv-mobile-ui #mbia-auto-feedback .mbia-wa-status[data-tone=""] { display: none; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-workspace { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(320px, 1fr); gap: 16px; align-items: start; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-inbox,
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-review { min-width: 0; border: 1px solid #e3e6eb; border-radius: 16px; background: white; overflow: hidden; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-review { min-height: 350px; padding: 16px; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-search { display: grid; gap: 6px; padding: 16px 16px 10px; color: #67717f; font-size: 11px; font-weight: 700; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-search input { box-sizing: border-box; width: 100%; padding: 10px 12px; border: 1px solid #e1e5eb; border-radius: 10px; background: #f8f9fb; color: #20252d; font-size: 16px; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-filters { display: flex; gap: 5px; flex-wrap: wrap; padding: 0 16px 12px; border-bottom: 1px solid #edf0f3; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-filters button { min-height: 32px; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; color: #68717d; font-size: 12px; cursor: pointer; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-filters [aria-pressed="true"] { background: #f1e6e8; color: var(--tpv-burgundy); font-weight: 800; }
+body.tpv-mobile-ui #mbia-asistente-panel #mbia-asistente-list { max-height: 53dvh; margin: 0; padding: 0; border: 0; border-radius: 0; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-conversation { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 9px; padding: 15px; border-bottom: 1px solid #edf0f3; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-conversation:last-child { border-bottom: 0; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-conversation.is-selected { background: #faf5f6; box-shadow: inset 3px 0 var(--tpv-burgundy); }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-avatar { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 11px; background: #f4ece8; color: var(--tpv-burgundy); font-size: 13px; font-weight: 800; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-person { min-width: 0; display: grid; gap: 4px; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-person-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-person strong { overflow-wrap: anywhere; font-size: 13px; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-badge { padding: 3px 6px; border-radius: 6px; background: #f0f3f6; color: #68717d; font-size: 10px; font-weight: 700; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-badge.needs-review { background: #fff1d9; color: #8a5c16; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-switch { align-self: start; flex-direction: column; align-items: flex-end; font-size: 10px; gap: 5px; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-row-actions { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-row-actions .mbia-btn { min-height: 30px; padding: 5px 8px; font-size: 10px; border-radius: 8px; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-btn-ghost { background: white; color: #526171; border: 1px solid #e1e5eb; box-shadow: none; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-btn-primary { background: var(--tpv-burgundy); color: white; border-color: transparent; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-row-actions .mbia-btn { flex: 0 1 auto; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-empty { display: grid; justify-items: center; align-content: center; min-height: 300px; text-align: center; color: #7b838e; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-empty > span { display: grid; place-items: center; width: 50px; height: 50px; border-radius: 16px; background: #f5f0f1; color: var(--tpv-burgundy); font-size: 24px; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-empty h4 { margin: 18px 0 8px; color: #38414d; font-size: 15px; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-empty p { max-width: 260px; margin: 0; font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-empty small { margin-top: 12px; font-size: 11px; line-height: 1.5; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-list-empty { padding: 38px 20px; text-align: center; color: #68717d; font-size: 13px; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-list-empty p { margin: 8px 0 0; font-size: 12px; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-settings { margin-top: 16px; padding: 14px 16px; border: 1px solid #e3e6eb; border-radius: 12px; background: white; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-settings > summary { color: #69717c; font-size: 12px; font-weight: 700; cursor: pointer; }
+body.tpv-mobile-ui #mbia-asistente-settings-content { display: grid; gap: 12px; padding-top: 16px; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-footnote { margin: 14px 0 0; color: #8b929b; text-align: center; font-size: 11px; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-atencion { border: 0; padding: 0; margin: 0; background: transparent; }
+@media (max-width: 759px) {
+  body.tpv-mobile-ui #mbia-modal.mbia-automation-view { padding: 6px; }
+  body.tpv-mobile-ui #mbia-modal.mbia-automation-view .mbia-sheet { height: calc(100dvh - 12px); max-height: calc(100dvh - 12px); }
+  body.tpv-mobile-ui #mbia-modal.mbia-automation-view .mbia-body { padding: 12px; }
+  body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-workspace { grid-template-columns: minmax(0, 1fr); }
+  body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-top h3 { font-size: 20px; }
+  body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-review { min-height: 200px; }
+  body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-empty { min-height: 180px; }
+  body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-conversation { padding: 12px; }
+}

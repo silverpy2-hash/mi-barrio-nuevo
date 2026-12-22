@@ -887,6 +887,8 @@ export function createMiBarrioIA(context = {}) {
     const gs = context.gs || ((value) => Number(value || 0).toLocaleString('es-PY') + ' Gs');
     const endpoint = String(context.endpoint || '/api/mi-barrio-ia');
     const inboxEndpoint = context.inboxEndpoint ? String(context.inboxEndpoint) : '';
+    const paramsVista = new URLSearchParams(win.location?.search || '');
+    const soloManual = paramsVista.get('mbia_side_panel') === '1' && paramsVista.get('mbia_api_panel') === '1';
     const fetchFn = context.fetch || (win.fetch ? win.fetch.bind(win) : null);
     const storage = context.storage !== undefined ? context.storage : (() => {
         try { return win.localStorage; } catch (e) { return null; }
@@ -899,6 +901,7 @@ export function createMiBarrioIA(context = {}) {
         confirming: false,
         revalidando: false,
         open: false,
+        pestana: 'manual',
         lastUsage: null,
         consumo: leerConsumo(storage),
         speech: null,
@@ -921,6 +924,7 @@ export function createMiBarrioIA(context = {}) {
     let negocioContext = null;
     let whatsappRevision = 0;
     let atencionRevision = 0;
+    const cambiandoIA = new Set();
     const whatsapp = {
         lista: [],
         cargandoLista: false,
@@ -969,7 +973,12 @@ export function createMiBarrioIA(context = {}) {
                 <button type="button" id="mbia-clear" class="mbia-btn mbia-btn-ghost" aria-label="Limpiar texto, capturas y borrador">🗑 Limpiar</button>
                 <button type="button" class="mbia-close" id="mbia-close" aria-label="Cerrar Mi Barrio IA">✕</button>
             </header>
+            <nav id="mbia-mode-tabs" class="mbia-tabs" role="tablist" aria-label="Herramientas IA">
+                <button type="button" id="mbia-tab-manual" class="mbia-btn mbia-btn-ghost" role="tab" aria-selected="true" aria-controls="mbia-manual-panel">Mi Barrio IA · Manual</button>
+                <button type="button" id="mbia-tab-asistente" class="mbia-btn mbia-btn-ghost" role="tab" aria-selected="false" aria-controls="mbia-asistente-panel">Asistente · Automatizaciones</button>
+            </nav>
             <div class="mbia-body">
+                <section id="mbia-manual-panel" role="tabpanel" aria-labelledby="mbia-tab-manual">
                 <section id="mbia-wa" class="mbia-wa" aria-label="Bandeja oficial de WhatsApp" hidden>
                     <div class="mbia-wa-head">
                         <strong>📥 WhatsApp</strong>
@@ -991,19 +1000,19 @@ export function createMiBarrioIA(context = {}) {
                     </div>
                 </section>
                 <section id="mbia-atencion" class="mbia-atencion" aria-label="Atención supervisada por WhatsApp" hidden>
-                    <div class="mbia-wa-head">
-                        <strong>🤖 Atención IA</strong>
+                    <div class="mbia-wa-head" id="mbia-atencion-head">
+                        <strong>Historial y atención supervisada</strong>
                         <span id="mbia-atencion-count" class="mbia-wa-count"></span>
                         <button type="button" id="mbia-atencion-refresh" class="mbia-btn mbia-btn-ghost mbia-btn-small">↻ Revisar</button>
                     </div>
                     <p id="mbia-atencion-status" class="mbia-wa-status" role="status" aria-live="polite"></p>
-                    <div class="mbia-atencion-config">
-                        <label class="mbia-atencion-check"><input type="checkbox" id="mbia-atencion-activa"> Atención supervisada activa</label>
+                    <div class="mbia-atencion-config" id="mbia-atencion-config-controls">
+                        <label class="mbia-atencion-check mbia-auto-power" id="mbia-atencion-power"><input type="checkbox" id="mbia-atencion-activa" role="switch" aria-label="Activar o pausar todas las automatizaciones"><span id="mbia-atencion-power-label">Asistente pausado</span></label>
                         <label class="mbia-atencion-limit">Límite mensual <input type="number" id="mbia-atencion-limite" min="1" max="10000" step="1" inputmode="numeric" aria-label="Límite mensual de consultas IA"></label>
-                        <button type="button" id="mbia-atencion-guardar" class="mbia-btn mbia-btn-ghost mbia-btn-small">Guardar configuración</button>
+                        <button type="button" id="mbia-atencion-guardar" class="mbia-btn mbia-btn-ghost mbia-btn-small">Guardar límite</button>
                     </div>
                     <p id="mbia-atencion-consumo" class="mbia-usage"></p>
-                    <div class="mbia-atencion-actions">
+                    <div class="mbia-atencion-actions" id="mbia-atencion-actions">
                         <button type="button" id="mbia-atencion-procesar" class="mbia-btn mbia-btn-primary mbia-btn-small">▶ Procesar pendientes</button>
                     </div>
                     <div id="mbia-atencion-pedidos" class="mbia-atencion-pedidos" hidden></div>
@@ -1044,6 +1053,29 @@ export function createMiBarrioIA(context = {}) {
                     <button id="mbia-copy" type="button" class="mbia-btn mbia-btn-ghost">Copiar respuesta</button>
                 </section>
                 <p id="mbia-usage" class="mbia-usage"></p>
+                </section>
+                <section id="mbia-asistente-panel" role="tabpanel" aria-labelledby="mbia-tab-asistente" hidden>
+                    <header class="mbia-auto-top">
+                        <div><span class="mbia-auto-eyebrow">WHATSAPP · MI BARRIO</span><h3>Atención, sin vueltas.</h3><p>La IA conversa. Vos confirmás los pedidos.</p></div>
+                        <div id="mbia-auto-power-slot"></div>
+                    </header>
+                    <div class="mbia-auto-summary"><p id="mbia-auto-status" class="mbia-wa-status" role="status" aria-live="polite">Esperando conexión del TPV.</p><span id="mbia-auto-count"></span><button type="button" id="mbia-asistente-refresh" class="mbia-btn mbia-btn-ghost mbia-btn-small">Actualizar</button></div>
+                    <div id="mbia-auto-feedback"><p id="mbia-asistente-status" class="mbia-wa-status" role="status" aria-live="polite"></p></div>
+                    <div class="mbia-auto-workspace">
+                        <section class="mbia-auto-inbox" aria-label="Conversaciones">
+                            <label class="mbia-auto-search">Buscar conversación<input type="search" id="mbia-asistente-search" placeholder="Nombre o teléfono" autocomplete="off"></label>
+                            <div class="mbia-auto-filters" role="group" aria-label="Filtrar conversaciones">
+                                <button type="button" data-mbia-auto-filter="todas" aria-pressed="true">Todas</button><button type="button" data-mbia-auto-filter="activas" aria-pressed="false">IA activa</button><button type="button" data-mbia-auto-filter="revision" aria-pressed="false">Para revisar</button>
+                            </div>
+                            <div id="mbia-asistente-list" class="mbia-wa-list"></div>
+                        </section>
+                        <aside id="mbia-asistente-review" class="mbia-auto-review" aria-label="Detalle de atención">
+                            <div id="mbia-asistente-empty" class="mbia-auto-empty"><span aria-hidden="true">✦</span><h4>Todo en una sola bandeja</h4><p>Elegí una conversación para ver su atención. Los pedidos listos aparecen destacados.</p></div>
+                        </aside>
+                    </div>
+                    <details id="mbia-asistente-settings" class="mbia-auto-settings"><summary>Límites, consumo e historial</summary><div id="mbia-asistente-settings-content"></div></details>
+                    <p class="mbia-auto-footnote">Mantené el TPV abierto · Solo mensajes de hoy · Confirmación humana</p>
+                </section>
             </div>
         </div>`;
     panel.appendChild(fab);
@@ -1098,6 +1130,132 @@ export function createMiBarrioIA(context = {}) {
     const atencionEnviar = $('mbia-atencion-enviar');
     const atencionTpv = $('mbia-atencion-tpv');
     const atencionDescartar = $('mbia-atencion-descartar');
+    const manualPanel = $('mbia-manual-panel');
+    const asistentePanel = $('mbia-asistente-panel');
+    const asistenteList = $('mbia-asistente-list');
+    const asistenteStatus = $('mbia-asistente-status');
+    const asistenteEmptyHtml = $('mbia-asistente-empty').innerHTML;
+    let asistenteFiltro = 'todas';
+    let asistenteConversacionId = null;
+    let asistenteTimer = null;
+    let autoTimer = null;
+    let autoEpoch = 0;
+    let autoRunning = false;
+    // Move the existing attention controls, retaining all listeners and state.
+    // The manual panel keeps the original chat reader, input and interpretation.
+    $('mbia-auto-power-slot').appendChild($('mbia-atencion-power'));
+    $('mbia-auto-feedback').appendChild(atencionStatus);
+    const settingsContent = $('mbia-asistente-settings-content');
+    for (const node of [$('mbia-atencion-config-controls'), atencionConsumo, $('mbia-atencion-head'),
+        $('mbia-atencion-actions'), atencionPedidos, atencionList]) settingsContent.appendChild(node);
+    $('mbia-asistente-review').appendChild(atencionSection);
+
+    function seleccionarPestana(name) {
+        state.pestana = name === 'asistente' && !soloManual ? 'asistente' : 'manual';
+        const automatico = state.pestana === 'asistente';
+        if (automatico) modal.classList.add('mbia-automation-view');
+        else modal.classList.remove('mbia-automation-view');
+        manualPanel.hidden = automatico;
+        asistentePanel.hidden = !automatico;
+        clearButton.hidden = automatico;
+        $('mbia-tab-manual').setAttribute('aria-selected', String(!automatico));
+        $('mbia-tab-asistente').setAttribute('aria-selected', String(automatico));
+        $('mbia-title').textContent = automatico ? 'Asistente · Automatizaciones' : '🤖 Mi Barrio IA';
+        if (asistenteTimer !== null) win.clearInterval?.(asistenteTimer);
+        asistenteTimer = null;
+        if (automatico && inboxEndpoint && state.open) {
+            void refrescarWhatsapp();
+            void cargarAtencion({ silencioso: true });
+            if (typeof win.setInterval === 'function') asistenteTimer = win.setInterval(() => {
+                if (!state.open || atencionBusy() || cambiandoIA.size || whatsapp.cargandoLista || whatsapp.cargandoChat) return;
+                void refrescarWhatsapp();
+            }, 30000);
+        }
+    }
+
+    function renderAsistente() {
+        asistenteStatus.textContent = whatsapp.status;
+        asistenteStatus.dataset.tone = whatsapp.tone === 'none' ? '' : whatsapp.tone;
+        const needsReview = item => !!item.iaPedidoListo || item.iaPedidoWebPendiente === true ||
+            ['revision_humana', 'envio_incierto', 'error_ia', 'error_envio', 'historial_extenso', 'limite_alcanzado'].includes(item.iaEstado);
+        const query = String($('mbia-asistente-search').value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+        const list = whatsapp.lista.filter(item => {
+            const haystack = `${item.nombre || ''} ${item.telefono || item.id || ''}`.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+            return (!query || haystack.includes(query)) && (asistenteFiltro === 'todas' ||
+                (asistenteFiltro === 'activas' ? item.iaActiva === true : needsReview(item)));
+        });
+        $('mbia-auto-count').textContent = `${whatsapp.lista.filter(item => item.iaActiva === true).length} con IA · ${whatsapp.lista.filter(needsReview).length} para revisar`;
+        $('mbia-asistente-empty').hidden = !!sugerenciaSeleccionada();
+        asistenteList.innerHTML = list.length ? list.map(item => {
+            const id = String(item.id || '');
+            const nombre = item.nombre || 'Cliente';
+            const status = item.iaPedidoListo ? 'Pedido listo' : item.iaPedidoWebPendiente ? 'Pedido web' : needsReview(item) ? 'Revisión humana' :
+                ({ respondida: 'Respondido', pedido_confirmado: 'Confirmado', sin_respuesta: 'Al día', respuesta_cancelada: 'Cancelada' }[item.iaEstado] || (item.iaActiva ? 'En atención' : 'Manual'));
+            return `<article class="mbia-auto-conversation${id === asistenteConversacionId ? ' is-selected' : ''}"><div class="mbia-auto-avatar" aria-hidden="true">${esc(String(nombre).slice(0, 1).toUpperCase())}</div><div class="mbia-auto-person"><div class="mbia-auto-person-head"><strong>${esc(nombre)}</strong><span class="mbia-auto-badge${needsReview(item) ? ' needs-review' : ''}">${esc(status)}</span></div>` +
+                `<span class="mbia-wa-item-preview">${esc(item.ultimoMensaje || '[Mensaje]')}</span><span class="mbia-wa-item-meta">${esc(item.telefono || '+' + id)}</span></div>` +
+                `<label class="mbia-atencion-check mbia-auto-switch"><input type="checkbox" role="switch" aria-label="Habilitar IA para ${esc(nombre)}" data-mbia-wa-ia="${esc(id)}" ${item.iaActiva === true ? 'checked' : ''} ${cambiandoIA.has(id) ? 'disabled' : ''}><span>IA ${item.iaActiva === true ? 'activada' : 'desactivada'}</span></label>` +
+                `<div class="mbia-auto-row-actions">` +
+                (item.iaPedidoListo ? `<button type="button" class="mbia-btn mbia-btn-primary mbia-btn-small" data-mbia-asistente-pedido="${esc(item.iaPedidoListo)}">Revisar pedido</button>` : `<button type="button" class="mbia-btn mbia-btn-ghost mbia-btn-small" data-mbia-asistente-detalle="${esc(id)}">Ver atención</button>`) +
+                `<button type="button" class="mbia-btn mbia-btn-ghost mbia-btn-small" data-mbia-asistente-chat="${esc(id)}">Chat manual ↗</button></div></article>`;
+        }).join('') : `<div class="mbia-auto-list-empty"><strong>${whatsapp.cargandoLista ? 'Cargando conversaciones…' : query || asistenteFiltro !== 'todas' ? 'Sin coincidencias' : 'Tu bandeja está al día'}</strong><p>${query || asistenteFiltro !== 'todas' ? 'Probá otro filtro o búsqueda.' : 'Los mensajes nuevos de WhatsApp aparecerán acá.'}</p></div>`;
+    }
+
+    function detenerAutomatico() {
+        autoEpoch++;
+        if (autoTimer !== null) win.clearTimeout?.(autoTimer);
+        autoTimer = null;
+    }
+
+    function iniciarAutomatico() {
+        detenerAutomatico();
+        const user = context.auth?.currentUser;
+        if (soloManual || !inboxEndpoint || !user || typeof win.setTimeout !== 'function' ||
+            typeof context.isAdminUid !== 'function' || !context.isAdminUid(user.uid)) return;
+        const epoch = autoEpoch;
+        const schedule = delay => { autoTimer = win.setTimeout(turno, delay); };
+        async function turno() {
+            autoTimer = null;
+            if (epoch !== autoEpoch || context.auth?.currentUser?.uid !== user.uid) return;
+            if (autoRunning) { schedule(1000); return; }
+            autoRunning = true;
+            let delay = 4000;
+            try {
+                const data = await llamarInbox({ accion: 'atencion_auto_turno' }, { timeoutMs: 70000 });
+                if (epoch !== autoEpoch || context.auth?.currentUser?.uid !== user.uid) return;
+                const states = {
+                    atencion_inactiva: 'Automatización pausada por el interruptor general.',
+                    automatizacion_no_configurada: 'Faltan credenciales de IA o YCloud en el servidor.',
+                    sin_trabajo: 'Listo para responder.',
+                    respuesta_preparada: 'Respuesta lista. Comprobando antes de enviar…',
+                    respondida: 'Respuesta enviada por YCloud.',
+                    pedido_listo: 'Pedido listo para revisión y confirmación humana.',
+                    envio_incierto: 'Envío incierto: requiere revisión. No se reintentará automáticamente.',
+                    worker_ocupado: 'Otro TPV está atendiendo este turno.',
+                    worker_vencido: 'Turno vencido; se retomará de forma segura.',
+                    revision_humana: 'Hay una atención que necesita revisión del local.',
+                    contexto_vencido: 'Contexto reiniciado. Esperando mensajes de hoy.',
+                    respuesta_cancelada: 'Respuesta cancelada antes de enviar.',
+                    limite_alcanzado: 'Límite mensual alcanzado.',
+                };
+                $('mbia-auto-status').textContent = states[data.estado] || 'Estado de atención: ' + data.estado;
+                $('mbia-auto-status').dataset.state = data.estado;
+                if (data.estado === 'respuesta_preparada') delay = 100;
+                if (data.estado === 'atencion_inactiva') delay = 15000;
+                if (data.estado !== 'sin_trabajo' && data.estado !== 'atencion_inactiva' &&
+                    state.open && state.pestana === 'asistente' && !cambiandoIA.size) void refrescarWhatsapp();
+            } catch (error) {
+                if (epoch === autoEpoch) {
+                    $('mbia-auto-status').textContent = 'Conexión interrumpida. La atención queda guardada, sin reenvíos inciertos.';
+                    $('mbia-auto-status').dataset.state = 'error';
+                }
+                delay = 30000;
+            } finally {
+                autoRunning = false;
+                if (epoch === autoEpoch) schedule(delay);
+            }
+        }
+        schedule(2000);
+    }
 
     function updateWhatsappBusy() {
         if (!inboxEndpoint) return;
@@ -1242,6 +1400,8 @@ export function createMiBarrioIA(context = {}) {
             descartada: 'Descartada',
             ignorada: 'Sin respuesta',
             procesando: 'Procesando',
+            cancelada: 'Cancelada',
+            error: 'Requiere revisión',
         }[estado] || String(estado || '');
     }
 
@@ -1289,7 +1449,7 @@ export function createMiBarrioIA(context = {}) {
             ? 'Enviando…'
             : (selected.estado === 'enviada' ? 'Respuesta enviada' : 'Aprobar y enviar por WhatsApp');
         atencionDescartar.disabled = busy || !pendiente || selected.envioIncierto === true;
-        const tienePedido = isObject(selected.pedido);
+        const tienePedido = isObject(selected.pedido) && selected.pedidoVencido !== true;
         atencionTpv.hidden = !tienePedido;
         atencionTpv.disabled = busy || bloqueadoIA || selected.estado === 'descartada' ||
             selected.pedidoConfirmado === true;
@@ -1347,6 +1507,7 @@ export function createMiBarrioIA(context = {}) {
         atencionStatus.dataset.tone = atencion.tone === 'none' ? '' : atencion.tone;
         const config = atencion.config;
         atencionActiva.checked = !!(config && config.activa === true);
+        $('mbia-atencion-power-label').textContent = atencionActiva.checked ? 'Asistente activo' : 'Asistente pausado';
         if (config) atencionLimite.value = String(config.limiteMensual || '');
         else if (!atencion.cargado) atencionLimite.value = '';
         if (atencion.consumo) {
@@ -1389,6 +1550,7 @@ export function createMiBarrioIA(context = {}) {
         if (viendo) atencionPedidos.hidden = true;
         atencionList.hidden = viendo;
         atencionDetail.hidden = !viendo;
+        renderAsistente();
 
         if (!atencion.cargado) {
             atencionList.innerHTML = '<p class="mbia-wa-empty">Tocá «↻ Revisar» para cargar las sugerencias y el consumo de Atención IA.</p>';
@@ -1515,7 +1677,7 @@ export function createMiBarrioIA(context = {}) {
                 atencion.cargado = true;
             }
             setAtencionStatus(
-                activa ? 'Atención supervisada activada. Nada se envía sin aprobación humana.' : 'Atención supervisada desactivada.',
+                activa ? 'Atención IA habilitada. Las conversaciones activadas pueden responder automáticamente; los pedidos requieren confirmación humana.' : 'Atención IA desactivada.',
                 'ok',
             );
         } catch (e) {
@@ -1578,6 +1740,7 @@ export function createMiBarrioIA(context = {}) {
         const sugerencia = atencion.sugerencias.find(item => item && item.id === id);
         if (!sugerencia) return;
         atencion.seleccionadaId = sugerencia.id;
+        asistenteConversacionId = sugerencia.conversacionId || null;
         atencion.edicion = sugerencia.respuesta || '';
         renderAtencion();
     }
@@ -1674,7 +1837,7 @@ export function createMiBarrioIA(context = {}) {
         if (!inboxEndpoint || atencionBusy()) return;
         const selected = sugerenciaSeleccionada();
         if (!selected || !isObject(selected.pedido)) return;
-        if (selected.estado === 'descartada' || selected.pedidoConfirmado === true) return;
+        if (selected.estado === 'descartada' || selected.pedidoConfirmado === true || selected.pedidoVencido === true) return;
         if (state.loading || state.confirming || state.revalidando || state.editandoFormulario) {
             setAtencionStatus('Esperá a que termine la operación actual del TPV.', 'warn');
             renderAtencion();
@@ -1713,6 +1876,7 @@ export function createMiBarrioIA(context = {}) {
                 draft.errores.length ? 'error' : (draft.listo ? 'ok' : 'warn'),
             );
             setAtencionStatus('Pedido cargado en el TPV. Revisalo en la vista previa y confirmalo recién cuando esté correcto.', 'ok');
+            seleccionarPestana('manual');
             try { preview.scrollIntoView?.({ block: 'center', behavior: 'smooth' }); } catch (e) { /* optional */ }
         } catch (e) {
             if (currentRevision !== revision) return;
@@ -1735,6 +1899,10 @@ export function createMiBarrioIA(context = {}) {
 
     function resetAtencionState() {
         atencionRevision++;
+        asistenteConversacionId = null;
+        asistenteFiltro = 'todas';
+        $('mbia-asistente-search').value = '';
+        $('mbia-asistente-empty').innerHTML = asistenteEmptyHtml;
         atencion.cargado = false;
         atencion.config = null;
         atencion.consumo = null;
@@ -1754,6 +1922,7 @@ export function createMiBarrioIA(context = {}) {
 
     function renderWhatsapp() {
         if (!inboxEndpoint || !waSection) return;
+        renderAsistente();
         waSection.hidden = false;
         const pendientes = whatsapp.lista.reduce((sum, item) => sum + (Number(item && item.pendientes) || 0), 0);
         waCount.textContent = whatsapp.lista.length
@@ -1806,7 +1975,7 @@ export function createMiBarrioIA(context = {}) {
         updateWhatsappBusy();
     }
 
-    async function llamarInbox(body) {
+    async function llamarInbox(body, { timeoutMs = 15000 } = {}) {
         if (!inboxEndpoint || !fetchFn) throw new Error('La bandeja de WhatsApp no está configurada.');
         const user = context.auth && context.auth.currentUser;
         if (!user || typeof user.getIdToken !== 'function') {
@@ -1816,7 +1985,7 @@ export function createMiBarrioIA(context = {}) {
         let signal;
         try {
             signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout
-                ? AbortSignal.timeout(15000) : undefined;
+                ? AbortSignal.timeout(timeoutMs) : undefined;
         } catch (e) {
             signal = undefined;
         }
@@ -1848,9 +2017,33 @@ export function createMiBarrioIA(context = {}) {
         }
     }
 
+    async function cambiarIAConversacion(id, activa) {
+        if (!WA_CONV_ID.test(id) || cambiandoIA.has(id)) return;
+        const user = context.auth?.currentUser;
+        const rev = whatsappRevision;
+        cambiandoIA.add(id);
+        renderWhatsapp();
+        try {
+            const data = await llamarInbox({ accion: 'atencion_conversacion', conversacionId: id, iaActiva: activa });
+            if (rev !== whatsappRevision || context.auth?.currentUser?.uid !== user?.uid) return;
+            const item = whatsapp.lista.find(item => item.id === id);
+            if (item) item.iaActiva = data.conversacion?.iaActiva === true;
+            setWaStatus(activa
+                ? 'IA activada para mensajes nuevos mientras el TPV esté abierto con sesión admin y el interruptor general habilitado.'
+                : (data.envioEnCurso
+                    ? 'IA desactivada. Hay un envío ya iniciado o incierto que requiere revisión; no puede retirarse de YCloud.'
+                    : 'IA desactivada para esta conversación.'), data.envioEnCurso && !activa ? 'warn' : 'ok');
+        } catch (error) {
+            if (rev === whatsappRevision) setWaStatus(error.message || 'No se pudo guardar el interruptor.', 'error');
+        } finally {
+            cambiandoIA.delete(id);
+            renderWhatsapp();
+        }
+    }
+
     async function refrescarWhatsapp() {
         if (!inboxEndpoint) return;
-        if (whatsapp.cargandoLista || whatsapp.cargandoChat) return;
+        if (whatsapp.cargandoLista || whatsapp.cargandoChat || cambiandoIA.size) return;
         const user = context.auth && context.auth.currentUser;
         if (!user || typeof user.getIdToken !== 'function') {
             setWaStatus('Iniciá sesión como administrador para ver WhatsApp.', 'warn');
@@ -2630,6 +2823,7 @@ export function createMiBarrioIA(context = {}) {
         }
         state.open = true;
         modal.classList.remove('hidden');
+        seleccionarPestana('manual');
         renderPreview();
         renderUsage();
         if (inboxEndpoint) {
@@ -2643,6 +2837,8 @@ export function createMiBarrioIA(context = {}) {
     function close() {
         stopSpeech();
         state.open = false;
+        if (asistenteTimer !== null) win.clearInterval?.(asistenteTimer);
+        asistenteTimer = null;
         modal.classList.add('hidden');
     }
 
@@ -2662,6 +2858,24 @@ export function createMiBarrioIA(context = {}) {
     if (Recognition) mic.hidden = false;
 
     fab.addEventListener('click', open);
+    $('mbia-tab-manual').addEventListener('click', () => seleccionarPestana('manual'));
+    $('mbia-mode-tabs').hidden = soloManual;
+    $('mbia-tab-asistente').hidden = !inboxEndpoint || soloManual;
+    $('mbia-tab-asistente').addEventListener('click', () => seleccionarPestana('asistente'));
+    $('mbia-asistente-refresh').addEventListener('click', () => {
+        void refrescarWhatsapp();
+        return cargarAtencion({ silencioso: true });
+    });
+    $('mbia-asistente-search').addEventListener('input', renderAsistente);
+    asistentePanel.addEventListener('click', event => {
+        const filter = event.target.closest?.('[data-mbia-auto-filter]');
+        if (!filter) return;
+        asistenteFiltro = filter.dataset.mbiaAutoFilter;
+        for (const button of asistentePanel.querySelectorAll?.('[data-mbia-auto-filter]') || []) {
+            button.setAttribute('aria-pressed', String(button.dataset.mbiaAutoFilter === asistenteFiltro));
+        }
+        renderAsistente();
+    });
     closeButton.addEventListener('click', close);
     modal.addEventListener('click', (event) => { if (event.target === modal) close(); });
     send.addEventListener('click', interpretar);
@@ -2715,6 +2929,11 @@ export function createMiBarrioIA(context = {}) {
     preview.addEventListener('click', onPreviewClick);
     if (inboxEndpoint) {
         waRefresh.addEventListener('click', () => refrescarWhatsapp());
+        asistenteList.addEventListener('change', event => {
+            const target = event.target;
+            if (!target?.dataset?.mbiaWaIa) return;
+            return cambiarIAConversacion(target.dataset.mbiaWaIa, target.checked === true);
+        });
         waBack.addEventListener('click', volverListaWhatsapp);
         waList.addEventListener('click', (event) => {
             if (whatsapp.cargandoLista || whatsapp.cargandoChat) return;
@@ -2728,13 +2947,40 @@ export function createMiBarrioIA(context = {}) {
             return abrirConversacionWhatsapp(button.dataset && button.dataset.mbiaWaConv);
         });
         waUse.addEventListener('click', usarConversacionWhatsappIA);
+        asistenteList.addEventListener('click', event => {
+            const pedido = event.target.closest?.('[data-mbia-asistente-pedido]');
+            if (pedido) return cargarAtencion({ silencioso: true }).then(() => seleccionarSugerenciaAtencion(pedido.dataset.mbiaAsistentePedido));
+            const detail = event.target.closest?.('[data-mbia-asistente-detalle]');
+            if (detail) {
+                asistenteConversacionId = detail.dataset.mbiaAsistenteDetalle;
+                return cargarAtencion({ silencioso: true }).then(() => {
+                    const latest = atencion.sugerencias.filter(item => item.conversacionId === asistenteConversacionId)
+                        .sort((a, b) => (b.creadoEn || 0) - (a.creadoEn || 0))[0];
+                    if (latest) seleccionarSugerenciaAtencion(latest.id);
+                    else {
+                        atencion.seleccionadaId = null;
+                        const conv = whatsapp.lista.find(item => item.id === asistenteConversacionId);
+                        $('mbia-asistente-empty').innerHTML = `<span aria-hidden="true">✦</span><h4>${esc(conv?.nombre || 'Conversación')}</h4><p>${esc(conv?.ultimoMensaje || 'Todavía no hay mensajes.')}</p><small>Aún no hay una respuesta preparada. La IA atiende solo si activás este cliente.</small>`;
+                        renderAtencion();
+                    }
+                });
+            }
+            const chat = event.target.closest?.('[data-mbia-asistente-chat]');
+            if (chat) {
+                seleccionarPestana('manual');
+                return abrirConversacionWhatsapp(chat.dataset.mbiaAsistenteChat);
+            }
+        });
 
         atencionRefresh.addEventListener('click', () => cargarAtencion());
         atencionGuardar.addEventListener('click', () => guardarConfigAtencion());
+        atencionActiva.addEventListener('change', () => guardarConfigAtencion());
         atencionProcesar.addEventListener('click', () => procesarAtencion());
         atencionBack.addEventListener('click', () => {
             if (atencionBusy()) return;
             atencion.seleccionadaId = null;
+            asistenteConversacionId = null;
+            $('mbia-asistente-empty').innerHTML = asistenteEmptyHtml;
             atencion.edicion = '';
             renderAtencion();
         });
@@ -2748,6 +2994,7 @@ export function createMiBarrioIA(context = {}) {
             if (!button) return;
             const conversacionId = button.dataset && button.dataset.mbiaAtencionWa;
             if (!conversacionId) return;
+            seleccionarPestana('manual');
             return abrirConversacionWhatsapp(conversacionId);
         });
         atencionRespuesta.addEventListener('input', () => {
@@ -2780,6 +3027,7 @@ export function createMiBarrioIA(context = {}) {
     let unsubscribeAuth = null;
     if (context.auth && typeof context.auth.onAuthStateChanged === 'function') {
         unsubscribeAuth = context.auth.onAuthStateChanged((user) => {
+            iniciarAutomatico();
             if (!user) {
                 resetInputs(false, true);
                 resetWhatsappState();
@@ -2788,6 +3036,7 @@ export function createMiBarrioIA(context = {}) {
             }
         });
     }
+    iniciarAutomatico();
 
     const destroySidePanel = prepararPanelLateral(doc, win);
     const api = {
@@ -2798,6 +3047,8 @@ export function createMiBarrioIA(context = {}) {
         limpiar,
         get state() { return state; },
         destroy() {
+            detenerAutomatico();
+            close();
             if (destroySidePanel) destroySidePanel();
             resetInputs(false, true);
             resetWhatsappState();

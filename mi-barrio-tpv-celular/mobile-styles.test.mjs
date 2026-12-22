@@ -22,6 +22,14 @@ test('mobile body resets browser margins so the 320px layout does not depend on 
   assert.match(await loadCss(), /body\.tpv-mobile-ui\s*\{[^}]*\bmargin:\s*0\s*;/);
 });
 
+test('automation widens only its own sheet and keeps the original manual IA dimensions', async () => {
+  const css = await loadCss();
+  assert.match(css, /#mbia-modal\s+\.mbia-sheet\s*\{[^}]*max-width:\s*560px/);
+  assert.match(css, /#mbia-modal\.mbia-automation-view\s+\.mbia-sheet\s*\{[^}]*max-width:\s*1120px/);
+  assert.match(css, /#mbia-asistente-panel\s+\.mbia-auto-workspace\s*\{[^}]*grid-template-columns:/);
+  assert.match(css, /#mbia-mode-tabs\[hidden\]\s*\{[^}]*display:\s*none\s*!important/);
+});
+
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

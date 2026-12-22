@@ -1,8 +1,8 @@
 # WhatsApp oficial con YCloud — Mi Barrio
 
-Guía de la recepción oficial de WhatsApp y de la atención supervisada con IA dentro del TPV (asistente Mi Barrio IA), sin extensiones de Chrome, sin scraping del DOM, sin respuestas automáticas y con envío por la API oficial de YCloud únicamente después de que el administrador aprueba una respuesta.
+Guía de la recepción oficial de WhatsApp y de la atención IA del TPV, sin scraping ni cambios a la extensión. El flujo manual se conserva; la [automatización controlada por el TPV abierto](#automatización-por-conversación--tpv-abierto) se describe al final. Las claves permanecen en Vercel, nunca en el navegador.
 
-> Estado actual: **desplegado en producción el 22/12/2026** (`dpl_3C23Zq4T3qoWMqrWLPckRrRJRLqb`, producción `https://mibarriopizza.com` / `https://pedido-delivery.vercel.app`), con pruebas automatizadas en verde y verificación de endpoints en producción. Incluye recepción oficial YCloud, bandeja manual y **Atención IA supervisada** (interruptor desactivado por defecto, borradores de respuesta y pedidos interpretados, envío aprobado por YCloud, consumo y límite mensual). No se modificaron reglas de Firestore, `guardarNuevo()`, caja, precios, delivery, impresión ni la web de pedidos. La extensión `mi-barrio-ia-chrome/` 1.1.3 conserva únicamente el permiso `sidePanel` (sin `tabs`, sin content scripts ni acceso a sitios). Al momento del despliegue `YCLOUD_API_KEY` no estaba cargada en Vercel: la recepción, la bandeja y la IA funcionan, pero el envío aprobado requiere cargarla y volver a desplegar.
+> Estado verificado el **22/12/2026**: automatización desde el TPV publicada en `dpl_7Hrr8D3JMuDMdMgj3dpRdXvUB3ov` (READY), en `https://mibarriopizza.com` y `https://pedido-delivery.vercel.app`. **487/487 pruebas** aprobadas. UI verificada con sesión admin: pestañas separadas, control general activo y sin conversaciones activadas en la bandeja; no se activaron clientes ni se enviaron mensajes reales durante la verificación. `YCLOUD_API_KEY` ya figura configurada en Production. Endpoints protegidos (405 en GET, 401 sin sesión/firma). Sin commit ni push. No se tocaron reglas, caja, delivery, impresión, web de pedidos ni extensión 1.1.3 (`sidePanel` únicamente). La versión previa supervisada fue `dpl_3C23Zq4T3qoWMqrWLPckRrRJRLqb`.
 
 ## 1. Arquitectura
 
@@ -282,3 +282,38 @@ node --test tests/mi-barrio-ia.test.mjs tests/mi-barrio-ia-multimodal.test.mjs t
 - **Bandeja manual UI**: resumen WhatsApp, almacenamiento local, lista/chat, interpretar sin guardar, confirmar una vez, mensajes nuevos, fallo de marcado con reintento, fallo de guardado con liberación, conflictos `ya_reclamado`/`ya_procesado`, rechazo de operaciones administrativas y reseteo del origen.
 - **Atención IA backend**: filtro determinista y contexto vigente (menú, agotados, promociones, mesas), configuración desactivada por defecto y validación, procesamiento con ruido/pedidos web/ubicación/consumo/dedupe/límite, fallo del proveedor y reintento, proveedor Anthropic, listar con sugerencias y pedidos web prioritarios, envío oficial YCloud con payload/lock/saliente/consumo/rechazo/red/incierto/sin clave, descartar y confirmar pedido sin crear pedidos, enrutamiento de acciones por admin, CORS y auth.
 - **Atención IA UI**: abrir el modal sin consultas de atención, Revisar con config/consumo/sugerencias/pedidos web y apertura de bandeja, guardar configuración con validación/error, procesar con resumen y advertencias, seleccionar/editar/aprobar envío y protección de texto vacío/descarte, aviso de envío incierto sin reintento, pedido sugerido revisado en TPV y metadata al confirmar sin reclamar/marcar WhatsApp, fallo de guardado con reintento y fallo de metadata con aviso.
+
+## Automatización por conversación — TPV abierto
+
+No hay procesos de Windows, BAT, trabajador externo ni servicios nuevos. El TPV con sesión admin solicita turnos periódicos a su backend existente de Vercel. **Si se cierra el TPV o se cierra sesión, no se inician nuevos turnos**; el trabajo pendiente queda en Firebase. El navegador puede demorar los temporizadores si la pestaña está suspendida.
+
+La interfaz separa **Mi Barrio IA · Manual** (leer chat, interpretar, editar y confirmar) de **Asistente · Automatizaciones** (conversaciones, interruptores, consumo y revisión humana). Cambiar de pestaña no interpreta, no guarda un pedido ni borra el texto manual.
+
+### Flujo y límites
+
+1. El webhook guarda el mensaje y `atencion_cola/{telefono}` en el mismo commit. Un duplicado no modifica la cola. Nunca llama a Claude ni envía respuestas dentro de la solicitud del webhook.
+2. Cada mensaje entrante pospone el trabajo seis segundos para agrupar mensajes consecutivos. El TPV solicita `atencion_auto_turno` cada diez segundos, sin solapar solicitudes. Una petición interpreta y persiste; la siguiente envía, revalidando que siga vigente. Nunca suma Claude y YCloud dentro de la misma petición. La función tiene un máximo configurado de 60 segundos y el cliente espera hasta 70 segundos para ese turno.
+3. Solo procesa conversaciones cuyo interruptor individual se activó explícitamente, con el interruptor general habilitado. La configuración inexistente y los clientes nuevos siguen desactivados por defecto. Habilitar el control general no habilita clientes en masa. Solo interpreta mensajes posteriores a la activación y al último pedido confirmado; una pausa de más de seis horas corta el pedido anterior. Los mensajes `NUEVO PEDIDO - MI BARRIO` pasan a atención manual sin consultar al modelo.
+4. Usa el proveedor, menú, disponibilidad, horarios y mesas existentes. Para Claude, configurar `IA_PROVIDER=anthropic` y la clave Anthropic existente. Las reservas de consumo son atómicas y compartidas con el procesador manual; un borrador persistido se reutiliza tras un reinicio sin volver a cobrar una consulta.
+5. Antes de enviar por YCloud revalida configuración, generación individual, revisión de cola, lease, mensajes pendientes y ventana de 24 horas. Un webhook atrasado no cambia la fecha del último mensaje del cliente. Si entra otro mensaje durante Claude, no envía la respuesta vieja y reagrupará el pedido.
+6. El pedido completo queda como sugerencia, con indicador **Pedido listo para revisar**. El backend automático nunca crea documentos en `pedidos`. La conversación pasa a revisión humana hasta que el operador confirma usando el TPV; la confirmación cierra ese contexto para el pedido siguiente.
+7. Los turnos de dos TPV comparten un lease y reservas idempotentes. Se atiende una conversación por turno, hasta 40 mensajes y una consulta de hasta 100 conversaciones activas; un historial excesivo pasa a revisión humana.
+
+### Parada, errores y costos
+
+- Desactivar una conversación cambia su generación: las respuestas todavía no iniciadas no pueden enviarse ni revivir al reactivar. El interruptor general detiene nuevas respuestas. **No es posible retirar una solicitud que ya está en curso en YCloud**; el límite cancelable se registra antes de iniciar esa llamada.
+- Un resultado incierto (red/timeout, HTTP 5xx, aceptación sin identificador o fallo al guardar una aceptación) conserva el bloqueo. Tampoco se repite una consulta al modelo interrumpida tras reservarla. Se requiere revisión humana; este avance no incorpora reconciliación ni reintentos automáticos de envíos inciertos.
+- La cola y el polling consumen lecturas/escrituras de las cuotas existentes de Firestore; Claude y YCloud conservan su consumo habitual. No se promete costo cero. Una llamada interrumpida sin datos de uso queda reservada conservadoramente con costo desconocido, no estimado como real.
+- La ejecución automática evita los lotes largos dentro de una Vercel Function. El procesador supervisado antiguo continúa disponible para conversaciones manuales; no se garantiza que sus lotes antiguos sean inmunes a timeouts.
+
+### Prueba controlada con un solo número
+
+Usar únicamente un número de prueba autorizado; no activar clientes en masa:
+
+1. Comprobar que las credenciales Firebase/Anthropic/YCloud estén configuradas solo en Vercel. No guardarlas en el frontend, documentación ni Git. Si falta alguna, Asistente informa que la automatización no está configurada y no envía.
+2. Mantener el TPV abierto con sesión admin, entrar a **Asistente** y habilitar el control general si está pausado.
+3. Activar únicamente la conversación de prueba. Enviar dos o tres mensajes nuevos desde ese teléfono y comprobar una sola respuesta agrupada tras los dos turnos del backend.
+4. Comprobar la parada desactivando esa conversación durante la interpretación. Revisar que no haya envío y que reactivarla no reviva el borrador anterior. Comprobar pedido listo sin creación ni confirmación automática; confirmar solo desde el TPV.
+5. Al terminar, desactivar esa conversación. Cerrar el TPV o cerrar sesión debe detener la solicitud de nuevos turnos; no retira llamadas de envío ya iniciadas.
+
+Verificación sin conexiones reales: `node --test tests/ycloud-whatsapp.test.mjs`. Incluye agrupación con Claude, solicitudes separadas de interpretación/envío, desactivación en dos puntos, dos TPV concurrentes, presupuesto compartido, reanudación desde Firebase, resultados inciertos, ventana vencida, conversación no activada, confirmación humana, pestañas independientes y parada del temporizador al salir de sesión. No se hicieron pruebas de mensajes con clientes reales.

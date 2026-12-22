@@ -1,0 +1,9 @@
+.env*
+.atl/
+odd/
+opencode.json
+AGENTS.md
+tests/
+tpv-push-backend/
+**/*.test.mjs
+**/test.mjs

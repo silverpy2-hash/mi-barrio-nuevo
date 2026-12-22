@@ -16,6 +16,7 @@
  * Supervised AI attention (all require the TPV admin token):
  *   atencion_listar            -> config, monthly consumption, suggestions and web orders
  *   atencion_config            -> read/save config/atencion_ia (activa, limiteMensual)
+ *   atencion_conversacion      -> persist the opt-in/generation for one customer
  *   atencion_procesar          -> filter pending messages, call AI and create drafts
  *   atencion_enviar            -> approve/send one reply through the official YCloud API
  *   atencion_descartar         -> discard one pending suggestion
@@ -23,6 +24,7 @@
  */
 
 const atencion = require('../server/atencion-ia.js');
+const automatica = require('../server/atencion-automatica.js');
 
 const {
     CONVERSATIONS,
@@ -115,6 +117,10 @@ function summaryConversation(doc) {
         nombre: cleanText(String(doc.clienteNombre || ''), 120) || null,
         telefono: cleanText(String(doc.clienteTelefono || ''), 30) || ('+' + doc.id),
         pendientes,
+        iaActiva: doc.iaActiva === true,
+        iaEstado: cleanText(String(doc.iaEstado || ''), 60),
+        iaPedidoListo: /^[a-f0-9]{64}$/.test(doc.iaPedidoListo || '') ? doc.iaPedidoListo : null,
+        iaPedidoWebPendiente: doc.iaPedidoWebPendiente === true && pendientes > 0,
         totalMensajes: Number.isFinite(Number(doc.totalMensajes)) ? Number(doc.totalMensajes) : 0,
         ultimoMensaje: cleanText(String(doc.ultimoMensaje || ''), 160),
         ultimoTipo: cleanText(String(doc.ultimoTipo || ''), 40),
@@ -149,7 +155,7 @@ async function listar(fb, fetchFn) {
     }, { fetchFn });
     const conversaciones = docs
         .map(summaryConversation)
-        .sort((a, b) => b.ultimoFechaMs - a.ultimoFechaMs)
+        .sort((a, b) => Number(b.iaPedidoWebPendiente) - Number(a.iaPedidoWebPendiente) || b.ultimoFechaMs - a.ultimoFechaMs)
         .slice(0, 50)
         .map(({ ultimoFechaMs, ...item }) => item);
     return { status: 200, body: { ok: true, conversaciones } };
@@ -172,6 +178,7 @@ async function leer(fb, fetchFn, body) {
             ok: true,
             conversacion: {
                 id,
+                iaActiva: conversation.iaActiva === true,
                 nombre: cleanText(String(conversation.clienteNombre || ''), 120) || null,
                 telefono: cleanText(String(conversation.clienteTelefono || ''), 30) || ('+' + id),
                 pendientes: Number.isFinite(Number(conversation.pendientes)) ? Number(conversation.pendientes) : 0,
@@ -202,6 +209,8 @@ async function marcar(fb, fetchFn, body) {
             return { status: 200, body: { ok: true, marcados: 0 } };
         }
         const now = Date.now();
+        const conversation = await getDocument(fb, `${CONVERSATIONS}/${id}`, { fetchFn, transaction });
+        const clearWeb = conversation?.iaPedidoWebPendiente === true && Number(conversation.pendientes) === pending.length;
         const writes = pending.map(messageId => updateWrite(
             fb,
             `${CONVERSATIONS}/${id}/${MESSAGES}/${messageId}`,
@@ -211,8 +220,8 @@ async function marcar(fb, fetchFn, body) {
         writes.push(updateWrite(
             fb,
             `${CONVERSATIONS}/${id}`,
-            { actualizadoEn: now },
-            { mask: ['actualizadoEn'], transforms: [incrementTransform('pendientes', -pending.length)] },
+            { actualizadoEn: now, ...(clearWeb ? { iaPedidoWebPendiente: false } : {}) },
+            { mask: ['actualizadoEn', ...(clearWeb ? ['iaPedidoWebPendiente'] : [])], transforms: [incrementTransform('pendientes', -pending.length)] },
         ));
         await commit(fb, writes, { fetchFn, transaction });
         return { status: 200, body: { ok: true, marcados: pending.length } };
@@ -336,6 +345,10 @@ async function handler(req, res) {
         else if (accion === 'reclamar') result = await reclamar(fb, fetchFn, body);
         else if (accion === 'liberar') result = await liberar(fb, fetchFn, body);
         else if (accion === 'atencion_listar') result = await atencion.listar(fb, fetchFn);
+        else if (accion === 'atencion_conversacion') result = await atencion.guardarConversacionIA(fb, fetchFn, body);
+        else if (accion === 'atencion_auto_turno') result = { status: 200, body: { ok: true,
+            ...await automatica.tick(fb, { fetchFn, env: process.env }),
+        } };
         else if (accion === 'atencion_config') result = body.activa === undefined && body.limiteMensual === undefined
             ? { status: 200, body: { ok: true, config: await atencion.leerConfig(fb, fetchFn) } }
             : await atencion.guardarConfig(fb, fetchFn, body);

@@ -12,6 +12,7 @@
  *   - Requires our WABA id and business number.
  *   - Deduplicates by WhatsApp message id (wamid / id).
  *   - Stores normalized messages in whatsapp_conversaciones/{phone}/mensajes.
+ *   - Atomically queues inbound work for the independent opt-in worker.
  *   - Never calls the AI and never calls the YCloud send API.
  *   - Firestore access uses a server-only service account.
  *
@@ -26,6 +27,7 @@
  */
 
 const crypto = require('node:crypto');
+const { encolarWrite } = require('../server/atencion-cola.js');
 const {
     CONVERSATIONS,
     MESSAGES,
@@ -286,11 +288,21 @@ function buildWrites(fb, parsed, nowMs = Date.now()) {
         mask.push('clienteNombre');
     }
     const transforms = [incrementTransform('totalMensajes', 1)];
-    if (parsed.isInbound) transforms.push(incrementTransform('pendientes', 1));
-    return [
+    if (parsed.isInbound) {
+        transforms.push(incrementTransform('pendientes', 1));
+        // A delayed webhook must not reopen/shorten the customer service window.
+        transforms.push({ fieldPath: 'ultimoClienteFechaMs', maximum: { integerValue: String(parsed.fechaMs) } });
+        if (/\bnuevo\s+pedido\s*[-–—]\s*mi\s+barrio\b/i.test(parsed.record.contenido || '')) {
+            summaryFields.iaPedidoWebPendiente = true;
+            mask.push('iaPedidoWebPendiente');
+        }
+    }
+    const writes = [
         updateWrite(fb, messagePath, parsed.record, { exists: false }),
         updateWrite(fb, conversationPath, summaryFields, { mask, transforms }),
     ];
+    if (parsed.isInbound) writes.push(encolarWrite(fb, parsed.clientPhone, parsed.messageDocId, nowMs));
+    return writes;
 }
 
 async function processWebhook(request, { env = process.env, fetchFn = globalThis.fetch, nowMs = Date.now() } = {}) {

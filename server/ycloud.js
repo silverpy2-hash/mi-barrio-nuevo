@@ -3,7 +3,7 @@
 /**
  * Shared server-side helpers for the official YCloud WhatsApp integration.
  *
- * This module is only imported by Vercel Functions under /api. Credentials are
+ * Imported by Vercel Functions and the private queue worker. Credentials are
  * read from the server environment and never returned to the browser.
  */
 
@@ -416,6 +416,13 @@ async function enviarWhatsAppTexto({
     }
 
     const data = await response.json().catch(() => null);
+    if (response.status >= 500 || (response.ok && !data?.id && !data?.wamid)) {
+        const error = new Error('No se pudo confirmar la aceptación del mensaje por YCloud.');
+        error.status = 502;
+        error.code = 'ycloud_red';
+        error.publicMessage = 'Resultado de envío incierto. Revisá YCloud antes de reintentar.';
+        throw error;
+    }
     if (!response.ok || data?.status === 'failed' || data?.whatsappApiError?.code) {
         const detail = cleanText(String(
             data?.whatsappApiError?.message || data?.errorMessage || data?.error?.message || data?.message || '',

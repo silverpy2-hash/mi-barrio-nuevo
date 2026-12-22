@@ -24,6 +24,8 @@ import webhookModule from '../api/ycloud-webhook.js';
 import inboxHandler from '../api/ycloud-inbox.js';
 import ycloud from '../server/ycloud.js';
 import atencionModule from '../server/atencion-ia.js';
+import workerModule from '../server/atencion-automatica.js';
+import colaModule from '../server/atencion-cola.js';
 
 const { verifySignature, processWebhook } = webhookModule._test;
 const { listar, leer, marcar, reclamar, liberar, claimIdFor } = inboxHandler._test;
@@ -131,6 +133,9 @@ function pathFromDocName(name) {
 
 function createFakeFirestore() {
     const docs = new Map();
+    const versions = new Map();
+    const transactions = new Map();
+    let txId = 0;
 
     function documentPayload(relativePath) {
         return {
@@ -142,6 +147,7 @@ function createFakeFirestore() {
 
     function seed(relativePath, fields) {
         docs.set(relativePath, encodeFields(fields));
+        versions.set(relativePath, (versions.get(relativePath) || 0) + 1);
     }
 
     function read(relativePath) {
@@ -152,14 +158,21 @@ function createFakeFirestore() {
         const { action, parts } = parseFirestorePath(url);
         if (method === 'GET' && !action) {
             const relativePath = parts.join('/');
+            const tx = transactions.get(new URL(url).searchParams.get('transaction'));
+            if (tx) tx.set(relativePath, versions.get(relativePath) || 0);
             if (!docs.has(relativePath)) return fsError(404, 'NOT_FOUND', 'Documento inexistente.');
             return jsonResult(200, documentPayload(relativePath));
         }
         const body = options.body ? JSON.parse(options.body) : {};
         if (action === 'beginTransaction') {
-            return jsonResult(200, { transaction: 'tx-test' });
+            const transaction = 'tx-' + ++txId;
+            transactions.set(transaction, new Map());
+            return jsonResult(200, { transaction });
         }
-        if (action === 'rollback') return jsonResult(200, {});
+        if (action === 'rollback') {
+            transactions.delete(body.transaction);
+            return jsonResult(200, {});
+        }
         if (action === 'runQuery') {
             const query = body.structuredQuery || {};
             const parentPrefix = parts.length ? parts.join('/') + '/' : '';
@@ -192,6 +205,10 @@ function createFakeFirestore() {
         }
         if (action === 'commit') {
             const writes = Array.isArray(body.writes) ? body.writes : [];
+            const reads = transactions.get(body.transaction);
+            if (reads && [...reads].some(([path, version]) => (versions.get(path) || 0) !== version)) {
+                return fsError(409, 'ABORTED', 'Contención simulada de transacción.');
+            }
             for (const write of writes) {
                 if (!write.update || write.currentDocument?.exists !== false) continue;
                 if (docs.has(pathFromDocName(write.update.name))) {
@@ -200,7 +217,9 @@ function createFakeFirestore() {
             }
             for (const write of writes) {
                 if (write.delete) {
-                    docs.delete(pathFromDocName(write.delete));
+                    const path = pathFromDocName(write.delete);
+                    docs.delete(path);
+                    versions.set(path, (versions.get(path) || 0) + 1);
                     continue;
                 }
                 if (!write.update) continue;
@@ -220,10 +239,13 @@ function createFakeFirestore() {
                 for (const transform of write.updateTransforms || []) {
                     const delta = Number(transform.increment?.integerValue || 0);
                     const existing = Number(current[transform.fieldPath]?.integerValue || 0);
-                    current[transform.fieldPath] = { integerValue: String(existing + delta) };
+                    const value = transform.maximum ? Math.max(existing, Number(transform.maximum.integerValue)) : existing + delta;
+                    current[transform.fieldPath] = { integerValue: String(value) };
                 }
                 docs.set(relativePath, current);
+                versions.set(relativePath, (versions.get(relativePath) || 0) + 1);
             }
+            transactions.delete(body.transaction);
             return jsonResult(200, {
                 writeResults: writes.map(() => ({ updateTime: new Date().toISOString() })),
                 commitTime: new Date().toISOString(),
@@ -991,6 +1013,108 @@ test('atención IA: filtro determinista, configuración y contexto de negocio vi
     assert.equal(unavailable, null, 'rechaza sabores agotados o fuera de catálogo');
 });
 
+test('atención IA: interruptor individual persiste sin alterar mensajes ni otros clientes', async () => {
+    const store = createFakeFirestore();
+    const fb = firebaseConfig(ATENCION_ENV);
+    const fetchFn = makeBackendFetch(store);
+    const id = '595981123456';
+    seedConversation(store, id);
+    seedConversation(store, '595981999999');
+    const original = store.read(`whatsapp_conversaciones/${id}`);
+    assert.equal((await listar(fb, fetchFn)).body.conversaciones.find(item => item.id === id).iaActiva, false);
+    for (const body of [{ conversacionId: '../config', iaActiva: true }, { conversacionId: id, iaActiva: 'true' }]) {
+        assert.equal((await atencionModule.guardarConversacionIA(fb, fetchFn, body)).status, 400);
+    }
+    assert.equal((await atencionModule.guardarConversacionIA(fb, fetchFn, { conversacionId: '123456', iaActiva: true })).status, 404);
+    const enabled = await atencionModule.guardarConversacionIA(fb, fetchFn, { conversacionId: id, iaActiva: true }, ATENCION_NOW);
+    assert.equal(enabled.status, 200);
+    const firstGeneration = enabled.body.conversacion.iaGeneracion;
+    assert.equal((await leer(fb, fetchFn, { conversacionId: id })).body.conversacion.iaActiva, true);
+    const disabled = await atencionModule.guardarConversacionIA(fb, fetchFn, { conversacionId: id, iaActiva: false }, ATENCION_NOW + 1);
+    assert.equal(disabled.body.conversacion.iaDesde, null);
+    assert.notEqual(disabled.body.conversacion.iaGeneracion, firstGeneration);
+    const reenabled = await atencionModule.guardarConversacionIA(fb, fetchFn, { conversacionId: id, iaActiva: true }, ATENCION_NOW + 2);
+    assert.notEqual(reenabled.body.conversacion.iaGeneracion, firstGeneration);
+    const stored = store.read(`whatsapp_conversaciones/${id}`);
+    for (const key of Object.keys(original)) assert.deepEqual(stored[key], original[key]);
+    assert.equal(store.read('whatsapp_conversaciones/595981999999').iaActiva, undefined);
+    assert.equal(store.read(ATENCION_CONFIG_PATH), null, 'no activa el interruptor general');
+});
+
+test('atención IA: permiso automático falla cerrado y no revive respuestas al reactivar', () => {
+    const check = atencionModule._test.permisoAutomatico;
+    const config = { activa: true };
+    const conversation = { iaActiva: true, iaGeneracion: 'actual', ultimoClienteFechaMs: ATENCION_NOW - 1000 };
+    const suggestion = { iaGeneracion: 'actual' };
+    assert.equal(check(config, conversation, suggestion, ATENCION_NOW), null);
+    assert.equal(check({ activa: false }, conversation, suggestion, ATENCION_NOW), 'atencion_inactiva');
+    assert.equal(check(config, { ...conversation, iaActiva: false }, suggestion, ATENCION_NOW), 'ia_conversacion_inactiva');
+    assert.equal(check(config, conversation, { iaGeneracion: 'vieja' }, ATENCION_NOW), 'respuesta_cancelada');
+    assert.equal(check(config, conversation, {}, ATENCION_NOW), 'respuesta_cancelada');
+    for (const time of [undefined, 0, NaN, ATENCION_NOW + 1, ATENCION_NOW - 86400000]) {
+        assert.equal(check(config, { ...conversation, ultimoClienteFechaMs: time }, suggestion, ATENCION_NOW), 'ventana_cerrada');
+    }
+});
+
+test('atención IA: el envío bloquea borradores automáticos desactivados, antiguos o sin ventana', async () => {
+    for (const [fields, code] of [
+        [{ iaActiva: false, iaGeneracion: 'actual' }, 'ia_conversacion_inactiva'],
+        [{ iaActiva: true, iaGeneracion: 'nueva' }, 'respuesta_cancelada'],
+        [{ iaActiva: true, iaGeneracion: 'actual' }, 'ventana_cerrada'],
+    ]) {
+        const store = createFakeFirestore();
+        seedAtencionConfig(store, { config: { activa: true, limiteMensual: 200 } });
+        seedConversation(store, '595981123456');
+        const path = 'whatsapp_conversaciones/595981123456';
+        store.seed(path, { ...store.read(path), ...fields });
+        const sugerenciaId = 'c'.repeat(64);
+        seedSuggestion(store, sugerenciaId, { automatica: true, iaGeneracion: 'actual' });
+        let sends = 0;
+        const fetchFn = makeBackendFetch(store, { ycloudHandler: async () => {
+            sends++;
+            return jsonResult(200, { id: 'must-not-send' });
+        } });
+        const result = await atencionEnviar(firebaseConfig(ATENCION_ENV), fetchFn, { sugerenciaId }, ATENCION_ENV, ATENCION_NOW);
+        assert.equal(result.status, 409);
+        assert.equal(result.body.code, code);
+        assert.equal(sends, 0);
+        assert.equal(store.read(`${ATENCION_ENVIOS}/${sugerenciaId}`), null, 'libera el lock sin enviar');
+    }
+});
+
+test('atención IA: corta el historial antiguo sin perder datos del pedido reciente', () => {
+    const text = construirTranscripcion([
+        storedText('old', 'Dos pizzas de Jamón para delivery', ATENCION_NOW - 86400000),
+        storedText('new', 'Quiero una pizza grande', ATENCION_NOW),
+        storedText('flavor', 'De Muzza, para retirar', ATENCION_NOW + 1000),
+    ]);
+    assert.doesNotMatch(text, /Jamón|delivery/);
+    assert.match(text, /CORTE/);
+    assert.match(text, /pizza grande/);
+    assert.match(text, /Muzza, para retirar/);
+});
+
+test('atención IA: una conversación larga procesa los mensajes más recientes', async () => {
+    const store = createFakeFirestore();
+    seedAtencionConfig(store, { config: { activa: true, limiteMensual: 200 } });
+    const mensajes = Array.from({ length: 205 }, (_, i) => ({
+        ...storedText('hist' + i, 'Mensaje histórico ' + i, ATENCION_NOW - 86400000 + i),
+        estado: 'procesado',
+    }));
+    mensajes.push(storedText('nuevo', 'Quiero una pizza grande', ATENCION_NOW));
+    seedConversation(store, '595981123456', { mensajes });
+    let received;
+    const fetchFn = makeBackendFetch(store, { aiHandler: async (url, options) => {
+        received = JSON.parse(JSON.parse(options.body).messages[1].content);
+        return openAiSuccess(attentionAiReply({ respuesta: '¿Qué sabores querés?', faltantes: ['sabores'] }));
+    } });
+    const result = await atencionProcesar(firebaseConfig(ATENCION_ENV), fetchFn, {}, ATENCION_ENV, ATENCION_NOW);
+    assert.equal(result.body.resultado.sugerenciasCreadas, 1);
+    assert.match(received.conversacion_reciente, /pizza grande/);
+    assert.doesNotMatch(received.conversacion_reciente, /Mensaje histórico/);
+    assert.deepEqual(received.mensajes_nuevos.map(item => item.id), ['nuevo']);
+});
+
 test('atención IA: configuración desactivada por defecto, validación y guardado mínimo', async () => {
     const store = createFakeFirestore();
     const fb = firebaseConfig(ATENCION_ENV);
@@ -1639,6 +1763,12 @@ test('atención IA: el endpoint de la bandeja enruta las acciones supervisadas s
         globalThis.fetch = makeBackendFetch(store);
         const noAuth = await call({ accion: 'atencion_listar' }, null);
         assert.equal(noAuth.status, 401);
+        assert.equal((await call({ accion: 'atencion_auto_turno' }, null)).status, 401);
+        assert.equal((await call({ accion: 'atencion_auto_turno' }, 'wrong-token')).status, 401);
+        const conversationBody = { accion: 'atencion_conversacion', conversacionId: '595981123456', iaActiva: true };
+        assert.equal((await call(conversationBody, null)).status, 401);
+        assert.equal((await call(conversationBody, 'wrong-token')).status, 401);
+        assert.equal((await call(conversationBody)).status, 404);
 
         const listed = await call({ accion: 'atencion_listar' });
         assert.equal(listed.status, 200);
@@ -1665,6 +1795,9 @@ test('atención IA: el endpoint de la bandeja enruta las acciones supervisadas s
         assert.equal(processed.status, 200);
         assert.equal(processed.body.resultado.conversaciones, 0);
         assert.equal(processed.body.resultado.sugerenciasCreadas, 0);
+        seedConversation(store, conversationBody.conversacionId);
+        assert.equal((await call(conversationBody)).status, 200);
+        assert.equal(store.read('whatsapp_conversaciones/595981123456').iaActiva, true);
 
         assert.equal((await call({ accion: 'atencion_enviar', sugerenciaId: 'invalida', respuesta: 'x' })).status, 400);
         assert.equal((await call({ accion: 'atencion_descartar', sugerenciaId: 'invalida' })).status, 400);
@@ -1673,6 +1806,484 @@ test('atención IA: el endpoint de la bandeja enruta las acciones supervisadas s
         globalThis.fetch = realFetch;
         restoreEnv();
     }
+});
+
+// ===== Durable automatic attention (all providers and storage simulated) =====
+
+async function automaticFixture({ reply = attentionAiReply({ respuesta: '¿Qué sabores querés?' }), onAI, send, limit = 200, provider = 'openai' } = {}) {
+    const store = createFakeFirestore();
+    const id = '595981123456';
+    const env = { ...ATENCION_ENV, IA_PROVIDER: provider, ANTHROPIC_API_KEY: 'test-anthropic' };
+    const fb = firebaseConfig(env);
+    seedAtencionConfig(store, { config: { activa: true, limiteMensual: limit } });
+    seedConversation(store, id);
+    let clock = ATENCION_NOW;
+    let n = 0;
+    const calls = { ai: [], sends: [] };
+    const fetchFn = makeBackendFetch(store, {
+        aiHandler: async (url, options) => {
+            const body = JSON.parse(options.body);
+            calls.ai.push({ url, body });
+            if (onAI) await onAI(f);
+            return provider === 'anthropic'
+                ? jsonResult(200, { stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(reply) }],
+                    usage: { input_tokens: 1000, output_tokens: 500 } })
+                : openAiSuccess(reply);
+        },
+        ycloudHandler: async (url, options) => {
+            calls.sends.push(JSON.parse(options.body));
+            if (send) return send(f);
+            return jsonResult(200, { id: 'out-' + calls.sends.length, wamid: 'wa-out-' + calls.sends.length, status: 'accepted' });
+        },
+    });
+    const f = { store, fb, env, fetchFn, id, calls,
+        now: () => clock,
+        advance(ms = colaModule.AGRUPAR_MS) { clock += ms; },
+        async toggle(iaActiva) {
+            return atencionModule.guardarConversacionIA(fb, fetchFn, { conversacionId: id, iaActiva }, clock);
+        },
+        async receive(text = 'Quiero una pizza grande', options = {}) {
+            return postWebhook(store, inboundPayload({ wamid: 'auto-' + ++n, sendTime: new Date(clock).toISOString(),
+                message: { text: { body: text } }, ...options }), { env, fetchFn, nowMs: clock });
+        },
+        turno() { return workerModule.tick(fb, { env, fetchFn, now: () => clock }); },
+        async tick() {
+            const first = await f.turno();
+            return first.estado === 'respuesta_preparada' ? f.turno() : first;
+        },
+        conv() { return store.read(`${CONVERSATIONS}/${id}`); },
+    };
+    await atencionModule.guardarConversacionIA(fb, fetchFn, { conversacionId: id, iaActiva: true }, clock - 1);
+    return f;
+}
+
+test('automática: webhook encola atómicamente, agrupa mensajes y Claude responde una vez sin aprobación', async () => {
+    const f = await automaticFixture({ provider: 'anthropic' });
+    const first = await f.receive('Quiero una pizza');
+    assert.equal(first.status, 200);
+    assert.equal(f.calls.ai.length, 0, 'el webhook nunca llama al modelo');
+    assert.equal((await f.tick()).estado, 'sin_trabajo', 'espera la ventana de agrupación');
+    f.advance(1000);
+    await f.receive('Grande');
+    f.advance(1000);
+    await f.receive('¿Qué sabores tienen?');
+    const original = f.store.read(`${colaModule.COLA}/${f.id}`);
+    const duplicate = inboundPayload({ wamid: 'auto-3' });
+    await postWebhook(f.store, duplicate, { env: f.env, fetchFn: f.fetchFn, nowMs: f.now() });
+    assert.deepEqual(f.store.read(`${colaModule.COLA}/${f.id}`), original, 'duplicado no cambia revisión ni debounce');
+    f.advance();
+    assert.equal((await f.tick()).estado, 'respondida');
+    assert.equal(f.calls.ai.length, 1);
+    assert.equal(f.calls.sends.length, 1);
+    const payload = JSON.parse(f.calls.ai[0].body.messages[0].content);
+    assert.equal(payload.mensajes_nuevos.length, 3);
+    assert.match(payload.conversacion_reciente, /Grande/);
+    assert.equal(f.conv().pendientes, 0);
+    assert.equal(f.conv().iaEnvioPendiente, null);
+    assert.equal(f.store.read(`${colaModule.COLA}/${f.id}`).pendiente, false);
+    assert.equal((await f.tick()).estado, 'sin_trabajo');
+    assert.equal(f.calls.sends.length, 1);
+});
+
+test('automática: interpretar y enviar requieren solicitudes separadas del TPV', async () => {
+    const f = await automaticFixture({ provider: 'anthropic' });
+    await f.receive();
+    f.advance();
+    assert.equal((await f.turno()).estado, 'respuesta_preparada');
+    assert.equal(f.calls.ai.length, 1);
+    assert.equal(f.calls.sends.length, 0, 'cerrar el TPV aquí deja el envío pendiente en Firebase');
+    await f.toggle(false);
+    assert.equal((await f.turno()).estado, 'sin_trabajo');
+    assert.equal(f.calls.sends.length, 0);
+    f.advance(1);
+    await f.toggle(true);
+    assert.equal((await f.turno()).estado, 'sin_respuesta', 'no usa mensajes anteriores a la reactivación');
+    assert.equal(f.calls.ai.length, 1);
+    assert.equal(f.calls.sends.length, 0);
+});
+
+test('automática: agrupa 2,5 segundos sin sumar espera innecesaria ni repetir Claude', async () => {
+    assert.equal(colaModule.AGRUPAR_MS, 2500);
+    const f = await automaticFixture({ provider: 'anthropic' });
+    await f.receive('Quiero una pizza grande');
+    f.advance(2499);
+    assert.equal((await f.turno()).estado, 'sin_trabajo');
+    f.advance(1);
+    assert.equal((await f.turno()).estado, 'respuesta_preparada');
+    assert.match(f.calls.ai[0].body.system, /una o dos frases breves/);
+    assert.match(f.calls.ai[0].body.system, /no lo redirijas ni insistas/);
+    assert.match(f.calls.ai[0].body.system, /una sola pregunta breve/);
+    assert.equal((await f.turno()).estado, 'respondida');
+    assert.equal(f.calls.ai.length, 1);
+    assert.equal(f.calls.sends.length, 1);
+});
+
+test('contexto diario: medianoche de Paraguay, no medianoche UTC ni últimas 24 horas', () => {
+    const { diaAtencion, contextoAutomatico } = atencionModule._worker;
+    assert.equal(diaAtencion(Date.parse('2026-12-16T02:59:59.999Z')), '2026-12-15');
+    assert.equal(diaAtencion(Date.parse('2026-12-16T03:00:00.000Z')), '2026-12-16');
+    assert.equal(diaAtencion(Date.parse('2027-01-01T02:59:59.999Z')), '2026-12-31');
+    assert.equal(diaAtencion(Date.parse('2027-01-01T03:00:00.000Z')), '2027-01-01');
+    for (const bad of [undefined, NaN, 0, Infinity, 1e30]) assert.equal(diaAtencion(bad), '');
+    const time = Date.parse('2026-12-16T00:00:00Z');
+    const message = storedText('same', 'Una grande', time - 60000, { creadoEn: time - 60000 });
+    assert.deepEqual(contextoAutomatico([message], { iaDesde: time - 120000 }, time).mensajes, [message]);
+});
+
+test('contexto diario: declaraciones explícitas reinician, preguntas y agregados no', () => {
+    const { contextoAutomatico } = atencionModule._worker;
+    for (const [text, restart] of [
+        ['Quiero hacer otro pedido: una grande', true], ['Nuevo pedido: dos personales', true],
+        ['Cancelá mi pedido', true], ['Anulame el pedido.', true],
+        ['Quiero otra pizza grande', false], ['¿Puedo cancelar mi pedido?', false],
+        ['No canceles mi pedido', false], ['No quiero hacer otro pedido', false],
+    ]) {
+        const messages = [storedText('old', 'Una de jamón para delivery', ATENCION_NOW, { creadoEn: ATENCION_NOW }),
+            storedText('new', text, ATENCION_NOW + 1000, { creadoEn: ATENCION_NOW + 1000 })];
+        const context = contextoAutomatico(messages, { iaDesde: ATENCION_NOW - 1 }, ATENCION_NOW + 2000);
+        assert.equal(context.mensajes.length, restart ? 1 : 2, text);
+    }
+    const local = [storedText('old', 'Una grande', ATENCION_NOW, { creadoEn: ATENCION_NOW }),
+        storedText('local', 'Nuevo pedido: jamón', ATENCION_NOW + 1000, { creadoEn: ATENCION_NOW + 1000, rol: 'local', direccion: 'saliente' })];
+    assert.equal(contextoAutomatico(local, { iaDesde: ATENCION_NOW - 1 }, ATENCION_NOW + 2000).mensajes.length, 2);
+});
+
+test('contexto diario: mensajes de ayer quedan visibles pero no disparan IA después de medianoche', async () => {
+    const f = await automaticFixture();
+    f.advance(Date.parse('2026-12-16T02:59:58Z') - f.now());
+    const old = await f.receive('Una grande de jamón, delivery');
+    f.advance();
+    assert.equal((await f.tick()).estado, 'sin_respuesta');
+    assert.equal(f.calls.ai.length, 0);
+    assert.equal(f.calls.sends.length, 0);
+    assert.equal(f.store.read(`${CONVERSATIONS}/${f.id}/${MESSAGES}/${old.body.mensajeId}`).estado, 'pendiente');
+    await f.receive('Quiero una pizza grande');
+    f.advance();
+    await f.tick();
+    const payload = JSON.parse(f.calls.ai[0].body.messages[1].content);
+    assert.doesNotMatch(payload.conversacion_reciente, /jamón|delivery/);
+    assert.equal(payload.mensajes_nuevos.length, 1);
+});
+
+test('contexto diario: una respuesta preparada ayer no se envía hoy aunque esté dentro de 24 horas', async () => {
+    const f = await automaticFixture();
+    f.advance(Date.parse('2026-12-16T02:59:50Z') - f.now());
+    await f.receive();
+    f.advance();
+    assert.equal((await f.turno()).estado, 'respuesta_preparada');
+    const path = [...f.store.docs.keys()].find(key => key.startsWith(ATENCION_SUGGESTIONS + '/'));
+    const id = path.split('/').pop();
+    f.advance(Date.parse('2026-12-16T03:00:01Z') - f.now());
+    const direct = await atencionEnviar(f.fb, f.fetchFn, { sugerenciaId: id }, f.env, f.now());
+    assert.equal(direct.body.code, 'contexto_vencido');
+    assert.equal((await f.turno()).estado, 'sin_respuesta');
+    assert.equal(f.calls.sends.length, 0);
+    assert.equal(f.calls.ai.length, 1);
+});
+
+test('contexto diario: si Claude cruza medianoche, su respuesta pendiente queda cancelada', async () => {
+    const f = await automaticFixture({ onAI: async f => f.advance(10000) });
+    f.advance(Date.parse('2026-12-16T02:59:50Z') - f.now());
+    await f.receive();
+    f.advance();
+    assert.equal((await f.turno()).estado, 'respuesta_cancelada');
+    assert.equal(f.calls.sends.length, 0);
+    assert.equal(f.calls.ai.length, 1);
+});
+
+test('contexto diario: cerrar el pedido durante Claude invalida la respuesta de ese contexto', async () => {
+    const f = await automaticFixture({ onAI: async f => {
+        f.store.seed(`${CONVERSATIONS}/${f.id}`, { ...f.conv(), iaPedidoCerradoEn: f.now() });
+    } });
+    await f.receive();
+    f.advance();
+    assert.equal((await f.turno()).estado, 'respuesta_cancelada');
+    assert.equal(f.calls.sends.length, 0);
+});
+
+test('contexto diario: cancelación y nuevo pedido no reutilizan sabores ni dirección anteriores', async () => {
+    for (const reset of ['Quiero hacer otro pedido: una grande', 'Cancelá mi pedido']) {
+        const f = await automaticFixture();
+        await f.receive('Dos pizzas de jamón para delivery, https://maps.google.com/?q=-25.3,-57.6');
+        f.advance(1000);
+        await f.receive(reset);
+        f.advance();
+        await f.tick();
+        const payload = JSON.parse(f.calls.ai[0].body.messages[1].content);
+        assert.doesNotMatch(payload.conversacion_reciente, /jamón|delivery|maps.google.com/);
+        assert.deepEqual(payload.mensajes_nuevos.map(m => m.texto), [reset]);
+        assert.match(f.calls.ai[0].body.messages[0].content, /Si no está claro.*preguntalo/);
+    }
+});
+
+test('contexto diario: el borrador listo anterior no bloquea ni contamina un nuevo contexto', async () => {
+    for (const newDay of [true, false]) {
+        const f = await automaticFixture({ reply: attentionAiReply({ respuesta: 'El local lo revisará.', pedido: attentionAiOrder() }) });
+        await f.receive('Una muzza grande, retiro');
+        f.advance();
+        assert.equal((await f.tick()).estado, 'pedido_listo');
+        const oldId = f.conv().iaPedidoListo;
+        if (newDay) f.advance(Date.parse('2026-12-16T03:00:01Z') - f.now());
+        else f.advance(1);
+        await f.receive(newDay ? 'Quiero una pizza grande' : 'Quiero hacer otro pedido: una grande');
+        f.advance();
+        assert.equal((await f.tick()).estado, 'pedido_listo');
+        assert.notEqual(f.conv().iaPedidoListo, oldId);
+        assert.equal(f.store.read(`${ATENCION_SUGGESTIONS}/${oldId}`).pedidoVencido, true);
+        assert.ok(f.store.read(`${ATENCION_SUGGESTIONS}/${oldId}`).pedido, 'el historial no se borra');
+        const payload = JSON.parse(f.calls.ai[1].body.messages[1].content);
+        assert.doesNotMatch(payload.conversacion_reciente, /muzza|retiro/);
+        assert.equal((await atencionModule.confirmarPedido(f.fb, f.fetchFn, { sugerenciaId: oldId }, f.now())).body.code, 'pedido_obsoleto');
+        assert.equal([...f.store.docs.keys()].some(path => path.startsWith('pedidos/')), false);
+    }
+});
+
+test('automática: desactivación durante Claude cancela la respuesta y reactivar no la revive', async () => {
+    const f = await automaticFixture({ onAI: async f => { await f.toggle(false); } });
+    await f.receive();
+    f.advance();
+    assert.equal((await f.tick()).estado, 'respuesta_cancelada');
+    assert.equal(f.calls.sends.length, 0);
+    const suggestion = [...f.store.docs.keys()].find(path => path.startsWith(ATENCION_SUGGESTIONS + '/'));
+    assert.equal(f.store.read(suggestion).estado, 'cancelada');
+    f.advance(1);
+    await f.toggle(true);
+    assert.equal((await f.tick()).estado, 'sin_trabajo');
+    assert.equal(f.calls.sends.length, 0);
+});
+
+test('automática: interruptor general apagado durante Claude impide el envío', async () => {
+    const f = await automaticFixture({ onAI: async f => {
+        f.store.seed(ATENCION_CONFIG_PATH, { activa: false, limiteMensual: 200 });
+    } });
+    await f.receive();
+    f.advance();
+    assert.equal((await f.tick()).estado, 'respuesta_cancelada');
+    assert.equal(f.calls.sends.length, 0);
+});
+
+test('automática: mensaje nuevo durante Claude invalida la respuesta vieja y se agrupa en el siguiente turno', async () => {
+    const f = await automaticFixture({ onAI: async f => {
+        if (f.calls.ai.length === 1) await f.receive('Mejor mediana');
+    } });
+    await f.receive();
+    f.advance();
+    assert.equal((await f.turno()).estado, 'respuesta_preparada');
+    assert.equal(f.calls.sends.length, 0);
+    assert.ok(f.store.read(`${colaModule.COLA}/${f.id}`));
+    f.advance();
+    assert.equal((await f.tick()).estado, 'respondida');
+    assert.equal(f.calls.sends.length, 1);
+    const payload = JSON.parse(f.calls.ai[1].body.messages[1].content);
+    assert.equal(payload.mensajes_nuevos.length, 2);
+    assert.match(payload.conversacion_reciente, /Mejor mediana/);
+});
+
+test('automática: dos TPV concurrentes no duplican Claude ni el envío', async () => {
+    const f = await automaticFixture();
+    await f.receive();
+    f.advance();
+    const results = await Promise.all([f.tick(), f.tick()]);
+    assert.ok(results.some(result => result.estado === 'respondida'));
+    assert.equal(f.calls.ai.length, 1);
+    assert.equal(f.calls.sends.length, 1);
+});
+
+test('automática: desactivar después de reservar el envío todavía lo cancela antes de YCloud', async () => {
+    const f = await automaticFixture();
+    await f.receive();
+    f.advance();
+    const handle = f.store.handle;
+    let disabled = false;
+    f.store.handle = (method, url, options = {}) => {
+        const result = handle(method, url, options);
+        const body = options.body ? JSON.parse(options.body) : {};
+        if (!disabled && body.writes?.some(w => w.update?.name.includes(`/${ATENCION_ENVIOS}/`))) {
+            disabled = true;
+            f.store.seed(`${CONVERSATIONS}/${f.id}`, { ...f.conv(), iaActiva: false, iaGeneracion: 'apagada' });
+        }
+        return result;
+    };
+    assert.equal((await f.tick()).estado, 'ia_conversacion_inactiva');
+    assert.equal(f.calls.sends.length, 0);
+    assert.equal(f.conv().iaEnvioPendiente, undefined);
+});
+
+test('automática: límite mensual compartido con procesamiento manual no se excede en paralelo', async () => {
+    const f = await automaticFixture({ limit: 1 });
+    seedConversation(f.store, '595981777777', {
+        mensajes: [storedText('manual', 'Quiero una muzza grande', f.now())],
+    });
+    await f.receive();
+    f.advance();
+    await Promise.all([
+        f.tick(),
+        atencionProcesar(f.fb, f.fetchFn, {}, f.env, f.now()),
+    ]);
+    assert.equal(f.calls.ai.length, 1);
+    assert.equal(f.store.read(`${ATENCION_CONSUMO}/2026-12`).consultas, 1);
+});
+
+test('automática: perder el lease durante Claude impide enviar desde ese turno', async () => {
+    const f = await automaticFixture({ onAI: async f => {
+        f.store.seed(colaModule.CONTROL, { token: 'otro-trabajador', venceEn: f.now() + 300000 });
+    } });
+    await f.receive();
+    f.advance();
+    assert.equal((await f.turno()).estado, 'respuesta_preparada');
+    assert.equal((await f.turno()).estado, 'worker_ocupado');
+    assert.equal(f.calls.sends.length, 0);
+    assert.equal(f.store.read(colaModule.CONTROL).token, 'otro-trabajador', 'un lease viejo no libera el nuevo');
+});
+
+test('automática: un webhook atrasado no modifica la fecha más reciente del cliente', async () => {
+    const f = await automaticFixture();
+    await f.receive();
+    const latest = f.conv().ultimoClienteFechaMs;
+    await f.receive('Mensaje viejo atrasado', { sendTime: new Date(f.now() - 86400000).toISOString() });
+    assert.equal(f.conv().ultimoClienteFechaMs, latest);
+    f.advance();
+    assert.equal((await f.tick()).estado, 'respondida');
+    const payload = JSON.parse(f.calls.ai[0].body.messages[1].content);
+    assert.doesNotMatch(payload.conversacion_reciente, /Mensaje viejo atrasado/);
+});
+
+test('automática: una cortesía tras horas de silencio no reactiva un pedido viejo pendiente', async () => {
+    const f = await automaticFixture();
+    await f.receive('Una pizza de jamón');
+    f.advance(7 * 3600000);
+    await f.receive('Gracias');
+    f.advance();
+    assert.equal((await f.tick()).estado, 'sin_respuesta');
+    assert.equal(f.calls.ai.length, 0);
+    assert.equal(f.calls.sends.length, 0);
+    assert.equal(f.conv().pendientes, 1, 'el pedido viejo queda para atención manual, no para seguimiento automático');
+});
+
+test('automática: reinicio con borrador persistido reutiliza Claude sin repetir consumo', async () => {
+    const f = await automaticFixture();
+    await f.receive();
+    f.advance();
+    const handle = f.store.handle;
+    let interrupted = false;
+    f.store.handle = (method, url, options) => {
+        const ready = [...f.store.docs.keys()].some(path => path.startsWith(ATENCION_SUGGESTIONS + '/') && f.store.read(path).estado === 'pendiente');
+        if (!interrupted && ready && method === 'GET' && String(url).includes('/config/atencion_ia')) {
+            interrupted = true;
+            throw new Error('Proceso interrumpido antes de enviar');
+        }
+        return handle(method, url, options);
+    };
+    await assert.rejects(f.tick(), /interrumpido/);
+    assert.equal(f.calls.sends.length, 0);
+    assert.equal((await f.tick()).estado, 'respondida');
+    assert.equal(f.calls.ai.length, 1);
+    assert.equal(f.calls.sends.length, 1);
+    assert.equal(f.store.read(`${ATENCION_CONSUMO}/2026-12`).consultas, 1);
+});
+
+test('automática: envío incierto bloquea reinicios y mensajes posteriores sin reintento ciego', async () => {
+    const f = await automaticFixture({ send: async () => { throw new Error('signal timed out'); } });
+    await f.receive();
+    f.advance();
+    assert.equal((await f.tick()).estado, 'envio_incierto');
+    assert.ok(f.conv().iaEnvioPendiente);
+    await f.receive('Hola de nuevo');
+    f.advance();
+    assert.equal((await f.tick()).estado, 'revision_humana');
+    assert.equal(f.calls.sends.length, 1);
+    assert.equal(f.calls.ai.length, 1);
+});
+
+test('automática: 5xx o aceptación sin identificador también quedan inciertos y no se reintentan', async () => {
+    for (const response of [jsonResult(503, { error: 'upstream' }), jsonResult(200, {})]) {
+        const f = await automaticFixture({ send: async () => response });
+        await f.receive();
+        f.advance();
+        assert.equal((await f.tick()).estado, 'envio_incierto');
+        assert.ok(f.conv().iaEnvioPendiente);
+        await f.receive('¿Llegó?');
+        f.advance();
+        await f.tick();
+        assert.equal(f.calls.sends.length, 1);
+    }
+});
+
+test('automática: caída al registrar un envío aceptado no causa otro envío', async () => {
+    const f = await automaticFixture();
+    await f.receive();
+    f.advance();
+    const handle = f.store.handle;
+    let fail = true;
+    f.store.handle = (method, url, options = {}) => {
+        const body = options.body ? JSON.parse(options.body) : {};
+        if (fail && body.writes?.some(w => w.update?.fields?.estado?.stringValue === 'enviado')) {
+            fail = false;
+            return fsError(503, 'UNAVAILABLE', 'No se pudo persistir la aceptación');
+        }
+        return handle(method, url, options);
+    };
+    assert.equal((await f.tick()).estado, 'envio_incierto');
+    assert.equal(f.calls.sends.length, 1);
+    await f.receive('Otro mensaje');
+    f.advance();
+    await f.tick();
+    assert.equal(f.calls.sends.length, 1);
+});
+
+test('automática: pedidos web, ventana vencida, números no autorizados y límites no llaman al modelo', async () => {
+    for (const scenario of ['web', 'vencida', 'no_autorizado', 'limite', 'desactivada', 'general_apagado']) {
+        const f = await automaticFixture({ limit: scenario === 'limite' ? 1 : 200 });
+        if (scenario === 'limite') f.store.seed(`${ATENCION_CONSUMO}/2026-12`, { consultas: 1 });
+        if (scenario === 'desactivada') await f.toggle(false);
+        if (scenario === 'general_apagado') f.store.seed(ATENCION_CONFIG_PATH, { activa: false, limiteMensual: 200 });
+        await f.receive(scenario === 'web' ? 'NUEVO PEDIDO - MI BARRIO\nPedido web' : 'Quiero una pizza grande',
+            scenario === 'no_autorizado' ? { from: '+595981000000' } : {});
+        f.advance(scenario === 'vencida' ? 86400000 : colaModule.AGRUPAR_MS);
+        await f.tick();
+        assert.equal(f.calls.ai.length, 0, scenario);
+        assert.equal(f.calls.sends.length, 0, scenario);
+    }
+});
+
+test('automática: pedido listo requiere revisión humana y confirmar no crea un pedido en el backend', async () => {
+    const f = await automaticFixture({ reply: attentionAiReply({ respuesta: 'El local revisará tu pedido.', pedido: attentionAiOrder() }) });
+    await f.receive('Una muzza grande, retiro');
+    f.advance();
+    assert.equal((await f.tick()).estado, 'pedido_listo');
+    const sugerenciaId = f.conv().iaPedidoListo;
+    assert.ok(sugerenciaId);
+    assert.equal([...f.store.docs.keys()].some(path => path.startsWith('pedidos/')), false);
+    await f.receive('¿Cuánto tarda?');
+    f.advance();
+    assert.equal((await f.tick()).estado, 'revision_humana');
+    assert.equal(f.calls.ai.length, 1);
+    const confirmed = await atencionModule.confirmarPedido(f.fb, f.fetchFn, { sugerenciaId, pedidoId: 'guardado-por-operador' }, f.now());
+    assert.equal(confirmed.status, 200);
+    assert.equal(f.conv().iaPedidoListo, null);
+    assert.equal(f.conv().iaPedidoCerradoEn, f.now());
+    assert.equal([...f.store.docs.keys()].some(path => path.startsWith('pedidos/')), false);
+    f.advance(1);
+    await f.receive('Quiero otra pizza grande');
+    f.advance();
+    await f.tick();
+    const payload = JSON.parse(f.calls.ai[1].body.messages[1].content);
+    assert.doesNotMatch(payload.conversacion_reciente, /muzza|Cuánto tarda/i);
+    assert.match(payload.conversacion_reciente, /otra pizza grande/);
+});
+
+test('automática: un pedido web atendido manualmente no bloquea un pedido nuevo posterior', async () => {
+    const f = await automaticFixture();
+    const web = await f.receive('NUEVO PEDIDO - MI BARRIO\nPedido web');
+    f.advance();
+    assert.equal((await f.tick()).estado, 'pedido_web');
+    await marcar(f.fb, f.fetchFn, { conversacionId: f.id, mensajeIds: [web.body.mensajeId] });
+    assert.equal(f.conv().iaPedidoWebPendiente, false);
+    f.advance(1);
+    await f.receive('Quiero una pizza grande');
+    f.advance();
+    assert.equal((await f.tick()).estado, 'respondida');
+    assert.equal(f.calls.ai.length, 1);
 });
 
 // ===== Frontend summary and local storage =====
@@ -2096,7 +2707,11 @@ function frontendFixture(options = {}) {
         let html = '';
         const node = {
             value: '', dataset: {}, disabled: false, hidden: false, textContent: '', readOnly: false,
-            setAttribute() {}, appendChild() {}, focus() {}, select() {}, remove() {}, scrollIntoView() {},
+            attributes: {},
+            setAttribute(name, value) { this.attributes[name] = String(value); },
+            getAttribute(name) { return this.attributes[name] ?? null; },
+            appendChild(child) { child.parentElement = this; if (child.id) nodes.set(child.id, child); },
+            focus() {}, select() {}, remove() {}, scrollIntoView() {},
             classList: {
                 contains: name => classes.has(name),
                 add: name => classes.add(name),
@@ -2141,7 +2756,7 @@ function frontendFixture(options = {}) {
         URL: { createObjectURL: () => 'blob:front-' + ++urlId, revokeObjectURL() {} },
         navigator: { clipboard: { writeText: async () => {} } },
         confirm: () => options.confirmDuplicate !== false,
-        location: { search: '' },
+        location: { search: options.search || '' },
     };
     const storage = {
         getItem: key => (memory.has(key) ? memory.get(key) : null),
@@ -2235,6 +2850,199 @@ async function openListedChat(f, conversationId) {
 function useConversation(f) {
     f.nodes.get('mbia-wa-use').emit('click');
 }
+
+test('pestañas: IA manual conserva chat e interpretación y Asistente reúne la automatización', async () => {
+    const f = frontendFixture();
+    f.ia.open();
+    await f.settle();
+    assert.equal(f.nodes.get('mbia-manual-panel').hidden, false);
+    assert.equal(f.nodes.get('mbia-modal').classList.contains('mbia-automation-view'), false);
+    assert.equal(f.nodes.get('mbia-asistente-panel').hidden, true);
+    assert.equal(f.nodes.get('mbia-atencion').parentElement, f.nodes.get('mbia-asistente-review'));
+    assert.doesNotMatch(f.nodes.get('mbia-wa-list').innerHTML, /data-mbia-wa-ia/);
+    f.nodes.get('mbia-input').value = 'Mi pedido manual sin interpretar';
+    f.nodes.get('mbia-tab-asistente').emit('click');
+    await f.settle();
+    assert.equal(f.nodes.get('mbia-manual-panel').hidden, true);
+    assert.equal(f.nodes.get('mbia-asistente-panel').hidden, false);
+    assert.equal(f.nodes.get('mbia-modal').classList.contains('mbia-automation-view'), true);
+    assert.equal(f.nodes.get('mbia-clear').hidden, true);
+    f.nodes.get('mbia-tab-manual').emit('click');
+    assert.equal(f.nodes.get('mbia-input').value, 'Mi pedido manual sin interpretar');
+    assert.equal(f.nodes.get('mbia-manual-panel').hidden, false);
+    assert.equal(f.nodes.get('mbia-modal').classList.contains('mbia-automation-view'), false);
+    assert.equal(f.calls.ia.length, 0, 'cambiar pestaña nunca interpreta ni guarda');
+    assert.equal(f.saves, 0);
+});
+
+test('extensión: muestra solo IA manual y nunca inicia turnos automáticos', async () => {
+    const f = frontendFixture({ search: '?mbia_side_panel=1&mbia_api_panel=1' });
+    let timers = 0;
+    f.win.setTimeout = () => ++timers;
+    f.win.clearTimeout = () => {};
+    f.auth._listener(f.auth.currentUser);
+    f.ia.open();
+    f.nodes.get('mbia-tab-asistente').emit('click');
+    await f.settle();
+    assert.equal(f.nodes.get('mbia-mode-tabs').hidden, true);
+    assert.equal(f.nodes.get('mbia-tab-asistente').hidden, true);
+    assert.equal(f.nodes.get('mbia-manual-panel').hidden, false);
+    assert.equal(f.nodes.get('mbia-asistente-panel').hidden, true);
+    assert.equal(timers, 0);
+    assert.equal(f.calls.inbox.some(call => call.accion === 'atencion_auto_turno'), false);
+    assert.equal(f.calls.inbox.some(call => call.accion === 'atencion_listar'), false);
+    assert.equal(f.calls.inbox.some(call => call.accion === 'listar'), true, 'conserva el lector de chat manual');
+    f.ia.destroy();
+});
+
+test('Asistente: búsqueda y filtros simplifican la bandeja sin cambiar la IA manual ni activar clientes', async () => {
+    const sim = createInboxSim();
+    sim.addConversation('595981111111', { nombre: 'Ána' });
+    sim.addConversation('595981222222', { nombre: 'Bruno' });
+    sim.addConversation('595981333333', { nombre: 'Carla' });
+    const handle = sim.handle;
+    sim.handle = async body => {
+        const result = await handle(body);
+        if (body.accion === 'listar') result.body.conversaciones = result.body.conversaciones.map(c => ({
+            ...c, iaActiva: c.nombre === 'Ána', iaPedidoListo: c.nombre === 'Carla' ? 'a'.repeat(64) : null,
+        }));
+        return result;
+    };
+    const f = frontendFixture({ inbox: sim });
+    f.ia.open();
+    await f.settle();
+    const list = f.nodes.get('mbia-asistente-list');
+    assert.match(list.innerHTML, /Ána/);
+    assert.match(list.innerHTML, /Bruno/);
+    const input = f.nodes.get('mbia-asistente-search');
+    input.value = 'ana';
+    input.emit('input');
+    assert.match(list.innerHTML, /Ána/);
+    assert.doesNotMatch(list.innerHTML, /Bruno|Carla/);
+    input.value = '';
+    const filter = value => f.nodes.get('mbia-asistente-panel').emit('click', { target: {
+        closest: selector => selector === '[data-mbia-auto-filter]' ? { dataset: { mbiaAutoFilter: value } } : null,
+    } });
+    filter('revision');
+    assert.match(list.innerHTML, /Carla/);
+    assert.doesNotMatch(list.innerHTML, /Ána|Bruno/);
+    filter('activas');
+    assert.match(list.innerHTML, /Ána/);
+    assert.doesNotMatch(list.innerHTML, /Bruno|Carla/);
+    assert.equal(f.calls.inbox.some(call => call.accion === 'atencion_conversacion'), false);
+    assert.equal(f.calls.ia.length, 0);
+});
+
+test('Asistente: interruptor general se guarda directamente sin habilitar conversaciones en masa', async () => {
+    const f = frontendFixture();
+    f.ia.open();
+    f.nodes.get('mbia-tab-asistente').emit('click');
+    await f.settle();
+    const power = f.nodes.get('mbia-atencion-activa');
+    power.checked = true;
+    await power.emit('change');
+    assert.equal(f.inbox.atencionConfig.activa, true);
+    assert.equal(f.calls.inbox.filter(call => call.accion === 'atencion_config').length, 1);
+    assert.equal(f.calls.inbox.some(call => call.accion === 'atencion_conversacion'), false);
+    assert.equal(f.calls.ia.length, 0);
+});
+
+test('TPV: siguiente envío a los 100ms y sondeo de cuatro segundos, siempre sin solaparse', async () => {
+    const sim = createInboxSim();
+    const handle = sim.handle;
+    let turns = 0;
+    sim.handle = async body => body.accion === 'atencion_auto_turno'
+        ? { status: 200, body: { ok: true, estado: ++turns === 1 ? 'respuesta_preparada' : 'sin_trabajo' } } : handle(body);
+    const f = frontendFixture({ inbox: sim });
+    const timers = new Map();
+    let id = 0;
+    f.win.setTimeout = (fn, delay) => { timers.set(++id, { fn, delay }); return id; };
+    f.win.clearTimeout = key => timers.delete(key);
+    f.auth._listener(f.auth.currentUser);
+    let entry = [...timers.entries()][0];
+    timers.delete(entry[0]);
+    await entry[1].fn();
+    assert.equal(timers.size, 1);
+    entry = [...timers.entries()][0];
+    assert.equal(entry[1].delay, 100);
+    timers.delete(entry[0]);
+    await entry[1].fn();
+    assert.equal([...timers.values()][0].delay, 4000);
+    assert.equal(f.calls.ia.length, 0);
+    f.ia.destroy();
+    assert.equal(timers.size, 0);
+});
+
+test('automatización TPV: solicita turnos con sesión admin y se detiene al salir, sin procesos externos', async () => {
+    const sim = createInboxSim();
+    const handle = sim.handle;
+    sim.handle = async body => body.accion === 'atencion_auto_turno'
+        ? { status: 200, body: { ok: true, estado: 'sin_trabajo' } } : handle(body);
+    const f = frontendFixture({ inbox: sim });
+    const timers = new Map();
+    let nextId = 0;
+    f.win.setTimeout = fn => { timers.set(++nextId, fn); return nextId; };
+    f.win.clearTimeout = id => timers.delete(id);
+    f.auth._listener(f.auth.currentUser);
+    assert.equal(timers.size, 1);
+    const first = [...timers.entries()][0];
+    timers.delete(first[0]);
+    await first[1]();
+    assert.equal(f.calls.inbox.filter(call => call.accion === 'atencion_auto_turno').length, 1);
+    assert.equal(f.calls.ia.length, 0, 'el navegador no llama a Claude ni conoce sus claves');
+    assert.equal(timers.size, 1, 'agenda el siguiente turno solo después del anterior');
+    f.auth.currentUser = null;
+    f.auth._listener(null);
+    assert.equal(timers.size, 0);
+    await first[1]();
+    assert.equal(f.calls.inbox.filter(call => call.accion === 'atencion_auto_turno').length, 1);
+    f.ia.destroy();
+});
+
+test('bandeja oficial: interruptor IA guarda, recarga y revierte visualmente un fallo', async () => {
+    const sim = createInboxSim();
+    const id = '595981123456';
+    sim.addConversation(id, { nombre: 'Ana' });
+    const handle = sim.handle;
+    let activa = false;
+    let fail = false;
+    sim.handle = async body => {
+        if (body.accion === 'atencion_conversacion') {
+            if (fail) return { status: 503, body: { ok: false, error: 'No se pudo guardar.' } };
+            activa = body.iaActiva;
+            return { status: 200, body: { ok: true, conversacion: { id, iaActiva: activa } } };
+        }
+        const result = await handle(body);
+        if (body.accion === 'listar') result.body.conversaciones[0].iaActiva = activa;
+        return result;
+    };
+    const f = frontendFixture({ inbox: sim });
+    f.ia.open();
+    await f.settle();
+    f.nodes.get('mbia-tab-asistente').emit('click');
+    await f.settle();
+    const toggle = checked => f.nodes.get('mbia-asistente-list').emit('change', {
+        target: { dataset: { mbiaWaIa: id }, checked },
+    });
+    assert.match(f.nodes.get('mbia-asistente-list').innerHTML, /IA desactivada/);
+    await toggle(true);
+    assert.equal(activa, true);
+    assert.match(f.nodes.get('mbia-asistente-list').innerHTML, /checked/);
+    assert.match(f.nodes.get('mbia-asistente-status').textContent, /TPV esté abierto/);
+    f.nodes.get('mbia-asistente-refresh').emit('click');
+    await f.settle();
+    assert.match(f.nodes.get('mbia-asistente-list').innerHTML, /checked/);
+    fail = true;
+    await toggle(false);
+    assert.equal(activa, true);
+    assert.match(f.nodes.get('mbia-asistente-list').innerHTML, /checked/);
+    assert.match(f.nodes.get('mbia-asistente-status').textContent, /No se pudo guardar/);
+    fail = false;
+    await toggle(false);
+    assert.equal(activa, false);
+    assert.equal(f.calls.ia.length, 0);
+    assert.equal(f.saves, 0);
+});
 
 test('bandeja oficial: Usar datos desde la lista carga sin abrir chat, interpretar ni guardar', async () => {
     const sim = createInboxSim();
@@ -2727,7 +3535,7 @@ test('Atención IA: configuración desactivada por defecto, guardado validado y 
     assert.deepEqual(sim.atencionConfig, {
         activa: true, limiteMensual: 35, actualizadoEn: 1766300000000,
     });
-    assert.match(f.nodes.get('mbia-atencion-status').textContent, /Atención supervisada activada\. Nada se envía sin aprobación humana\./);
+    assert.match(f.nodes.get('mbia-atencion-status').textContent, /Las conversaciones activadas pueden responder automáticamente/);
     assert.equal(f.nodes.get('mbia-atencion-status').dataset.tone, 'ok');
     assert.equal(f.nodes.get('mbia-atencion-procesar').disabled, false);
 
