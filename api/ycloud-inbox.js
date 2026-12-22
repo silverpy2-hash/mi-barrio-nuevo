@@ -22,6 +22,7 @@
  *   atencion_conversacion      -> persist the opt-in/generation for one customer
  *   atencion_procesar          -> filter pending messages, call AI and create drafts
  *   atencion_enviar            -> approve/send one reply through the official YCloud API
+ *   atencion_resumen           -> send the TPV order summary once the order is confirmed
  *   atencion_descartar         -> discard one pending suggestion
  *   atencion_confirmar_pedido  -> record that the TPV already saved the suggested order
  *   atencion_reiniciar         -> discard pending drafts, clear queue, renew generation, mark context closed
@@ -478,6 +479,7 @@ async function handler(req, res) {
             : await atencion.guardarConfig(fb, fetchFn, body);
         else if (accion === 'atencion_procesar') result = await atencion.procesar(fb, fetchFn, body, process.env, Date.now());
         else if (accion === 'atencion_enviar') result = await atencion.enviar(fb, fetchFn, body, process.env, Date.now());
+        else if (accion === 'atencion_resumen') result = await atencion.enviarResumen(fb, fetchFn, body, process.env, Date.now());
         else if (accion === 'atencion_descartar') result = await atencion.descartar(fb, fetchFn, body, Date.now());
         else if (accion === 'atencion_confirmar_pedido') result = await atencion.confirmarPedido(fb, fetchFn, body, Date.now());
         else if (accion === 'atencion_reiniciar') result = await atencion.reiniciar(fb, fetchFn, body, Date.now());

@@ -5602,6 +5602,11 @@ $('cfg-vista').addEventListener('click', (e) => {
                         renderNuevo();
                         $('modal-nuevo').classList.add('hidden');
                     },
+                    // El alta automática del pedido solo corre si el operador no
+                    // está usando el formulario de nuevo pedido.
+                    puedeAutomatizar: () => !esDelivery && !esCamarero &&
+                        $('modal-nuevo').classList.contains('hidden') &&
+                        !nuevo.pizzas.length && !nuevo.guardando && !edicionFormularioIA,
                     helpers: {
                         nuevoCat,
                         nuevoPrecio,

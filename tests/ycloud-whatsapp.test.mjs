@@ -40,6 +40,7 @@ const {
     procesar: atencionProcesar,
     listar: atencionListar,
     enviar: atencionEnviar,
+    enviarResumen: atencionEnviarResumen,
     descartar: atencionDescartar,
     confirmarPedido: atencionConfirmarPedido,
 } = atencionModule;
@@ -1126,6 +1127,15 @@ test('atención IA: filtro determinista, configuración y contexto de negocio vi
     assert.equal(normalized.mesa, null);
     assert.equal(normalized.operaciones, undefined);
     assert.deepEqual(normalized.descuento, descuento);
+    assert.equal(normalized.pago, 'efectivo', 'sin medio de pago se asume efectivo');
+    assert.equal(contexto.negocio.atencion.pagos.porDefecto, 'efectivo');
+    assert.deepEqual(contexto.negocio.atencion.pagos.transferencia, {
+        alias: '5714284', titular: 'Silver Escobar',
+    });
+    const porTransferencia = normalizarPedidoSugerido(attentionAiOrder({ tipo: 'retiro', pago: 'transferencia' }), {
+        catalogo: contexto.catalogo, mesas: contexto.mesas, ubicacionMapa: '', descuentoWeb: null,
+    });
+    assert.equal(porTransferencia.pago, 'transferencia', 'respeta el medio de pago del cliente');
 
     const local = normalizarPedidoSugerido(attentionAiOrder({ tipo: 'local', mesa: 2 }), {
         catalogo: contexto.catalogo, mesas: contexto.mesas, ubicacionMapa: '', descuentoWeb: null,
@@ -1691,6 +1701,61 @@ test('atención IA: aprobar y enviar usa YCloud oficial, registra el saliente y 
     assert.equal(inactive.status, 409);
     assert.equal(inactive.body.code, 'atencion_inactiva');
     assert.equal(ycloudCalls.length, 1);
+});
+
+test('atención IA: el resumen del pedido sale solo si el pedido está confirmado y no se duplica', async () => {
+    const store = createFakeFirestore();
+    seedAtencionConfig(store, { config: { activa: true, limiteMensual: 200 } });
+    seedConversation(store, '595981123456', {
+        nombre: 'Ana Pérez',
+        mensajes: [storedText('m1', 'Hola, quiero una muzza grande', 1000)],
+    });
+    const sid = sha256Hex('atencion-resumen-1');
+    seedSuggestion(store, sid, { estado: 'enviada', respuesta: 'Perfecto, anotamos tu pedido.' });
+    const fb = firebaseConfig(ATENCION_ENV);
+    const ycloudCalls = [];
+    const fetchFn = makeBackendFetch(store, {
+        ycloudHandler: async (url, options) => {
+            ycloudCalls.push(JSON.parse(options.body));
+            return jsonResult(200, { id: 'yc-res', wamid: 'wamid-res', status: 'accepted' });
+        },
+    });
+    const resumen = '🍕 ¡Perfecto! Así queda tu pedido:\n• 1 × Pizza Grande: Muzza — 60.000 Gs\n' +
+        '*Total: 60.000 Gs*\nPago: Transferencia\nAlias 5714284 · Silver Escobar';
+    const nowMs = ATENCION_NOW + 20000;
+
+    const sinConfirmar = await atencionEnviarResumen(fb, fetchFn, { sugerenciaId: sid, respuesta: resumen }, ATENCION_ENV, nowMs);
+    assert.equal(sinConfirmar.status, 409);
+    assert.equal(sinConfirmar.body.code, 'pedido_no_confirmado');
+    assert.equal(ycloudCalls.length, 0, 'nunca promete un resumen sin pedido creado');
+
+    store.seed(`${ATENCION_SUGGESTIONS}/${sid}`, {
+        ...store.read(`${ATENCION_SUGGESTIONS}/${sid}`),
+        pedidoConfirmado: true,
+        pedidoConfirmadoEn: nowMs,
+    });
+    const sent = await atencionEnviarResumen(fb, fetchFn, { sugerenciaId: sid, respuesta: resumen }, ATENCION_ENV, nowMs);
+    assert.equal(sent.status, 200);
+    assert.equal(sent.body.ok, true);
+    assert.deepEqual(ycloudCalls[0], {
+        from: '+595986945445',
+        to: '+595981123456',
+        type: 'text',
+        text: { body: resumen },
+        externalId: sid + '-resumen',
+    });
+    const conv = store.read(`${CONVERSATIONS}/595981123456`);
+    assert.ok(String(conv.ultimoMensaje).startsWith('🍕 ¡Perfecto!'));
+    assert.equal(conv.iaEstado, 'pedido_confirmado');
+    assert.equal(conv.totalMensajes, 2, 'registra el resumen como mensaje saliente');
+    assert.ok([...store.docs.keys()].some(path => path.startsWith(`${CONVERSATIONS}/595981123456/${MESSAGES}/`)),
+        'guarda el mensaje en el historial');
+
+    const repetido = await atencionEnviarResumen(fb, fetchFn, { sugerenciaId: sid, respuesta: resumen }, ATENCION_ENV, nowMs);
+    assert.equal(repetido.status, 409);
+    assert.equal(repetido.body.code, 'resumen_ya_enviado');
+    assert.equal(ycloudCalls.length, 1, 'no reenvía el resumen');
+    assert.equal((await atencionEnviarResumen(fb, fetchFn, { sugerenciaId: 'invalida', respuesta: 'x' }, ATENCION_ENV, nowMs)).status, 400);
 });
 
 test('atención IA: rechazo de YCloud permite reintentar y un error de red queda incierto sin reintento ciego', async () => {
@@ -2703,6 +2768,7 @@ function createInboxSim() {
         atencionSugerencias: new Map(),
         atencionPedidosWeb: [],
         atencionEnvios: [],
+        resumenes: [],
         atencionProcesarResult: null,
         failAtencionEnviar: null,
         addAtencionSugerencia(sugerencia) {
@@ -2889,6 +2955,17 @@ function createInboxSim() {
                         envio: { id: 'yc-1', wamid: 'wamid-yc-1', status: 'accepted', entrega: 'aceptado_por_ycloud' },
                     },
                 };
+            }
+            if (body.accion === 'atencion_resumen') {
+                const sugerencia = sim.atencionSugerencias.get(body.sugerenciaId);
+                if (!sugerencia) return { status: 404, body: { ok: false, error: 'No se encontró la sugerencia.' } };
+                if (sugerencia.pedidoConfirmado !== true) {
+                    return { status: 409, body: { ok: false, code: 'pedido_no_confirmado', error: 'El pedido todavía no está confirmado en el TPV.' } };
+                }
+                const texto = String(body.respuesta || '').trim();
+                if (!texto) return { status: 400, body: { ok: false, code: 'respuesta_vacia', error: 'El resumen está vacío.' } };
+                sim.resumenes.push({ sugerenciaId: body.sugerenciaId, texto });
+                return { status: 200, body: { ok: true, envio: { id: 'yc-res', status: 'accepted' } } };
             }
             if (body.accion === 'atencion_descartar') {
                 const sugerencia = sim.atencionSugerencias.get(body.sugerenciaId);
@@ -3089,7 +3166,8 @@ test('pestañas: IA manual conserva chat e interpretación y Asistente reúne la
     assert.equal(f.nodes.get('mbia-modal').classList.contains('mbia-automation-view'), false);
     assert.equal(f.nodes.get('mbia-asistente-panel').hidden, true);
     assert.equal(f.nodes.get('mbia-atencion').parentElement, f.nodes.get('mbia-asistente-review'));
-    assert.doesNotMatch(f.nodes.get('mbia-wa-list').innerHTML, /data-mbia-wa-ia/);
+    assert.doesNotMatch(f.nodes.get('mbia-wa-list').innerHTML, /data-mbia-wa-ia="/,
+        'la bandeja manual no repite el interruptor del Asistente');
     f.nodes.get('mbia-input').value = 'Mi pedido manual sin interpretar';
     f.nodes.get('mbia-tab-asistente').emit('click');
     await f.settle();
@@ -3329,6 +3407,72 @@ test('TPV: siguiente envío a los 100ms y sondeo de cuatro segundos, siempre sin
     assert.equal(timers.size, 0);
 });
 
+test('TPV: un pedido listo se crea y el resumen sale solo, sin copiar a mano', async () => {
+    const sim = createInboxSim();
+    const id = '595981123456';
+    sim.addConversation(id, {
+        nombre: 'Ana Pérez',
+        mensajes: [frontMessage('m1', 'cliente', 'Una grande de muzza, retiro', { fechaMs: 1766300001000 })],
+    });
+    const sugerenciaId = 'd'.repeat(64);
+    sim.addAtencionSugerencia({
+        id: sugerenciaId,
+        conversacionId: id,
+        estado: 'pendiente',
+        mensajesTexto: ['Una grande de muzza, retiro'],
+        pedido: {
+            accion: 'pedido', tipo: 'retiro', mesa: null,
+            cliente: { nombre: 'Ana Pérez', celular: null, referencia: null, mapa: null, notas: null },
+            pizzas: [{ tamano: 'grande', sabores: ['Muzza'], borde: false, cantidad: 1 }],
+            extras: [], pago: 'efectivo', entrada: 'nuevo',
+            descuento: { tipo: 'ninguno', valor: 0, motivo: null },
+            faltantes: [], bloqueantes: [], aclaracion: 'Pedido listo',
+        },
+    });
+    const handle = sim.handle;
+    sim.handle = async body => {
+        if (body.accion === 'atencion_auto_turno') {
+            sim.calls.push(body);
+            return { status: 200, body: { ok: true, estado: 'pedido_listo' } };
+        }
+        const result = await handle(body);
+        if (body.accion === 'listar') {
+            result.body.conversaciones = result.body.conversaciones.map(c => ({
+                ...c, iaActiva: true, iaPedidoListo: sugerenciaId, iaEstado: 'pedido_listo',
+            }));
+        }
+        return result;
+    };
+    const saved = [];
+    const f = frontendFixture({
+        inbox: sim,
+        save: draft => { saved.push(draft); return { ok: true, pedidoId: 'ped-automatico' }; },
+    });
+    f.ia.open();
+    await f.settle();
+    const timers = new Map();
+    let nextId = 0;
+    f.win.setTimeout = fn => { timers.set(++nextId, fn); return nextId; };
+    f.win.clearTimeout = key => timers.delete(key);
+    f.auth._listener(f.auth.currentUser);
+    const first = [...timers.entries()][0];
+    timers.delete(first[0]);
+    await first[1]();
+    await f.settle(40);
+
+    assert.equal(saved.length, 1, 'el TPV creó el pedido automáticamente');
+    assert.equal(saved[0].total, 60000);
+    assert.equal(saved[0].pago, 'efectivo');
+    const resumen = f.calls.inbox.find(call => call.accion === 'atencion_resumen');
+    assert.ok(resumen, 'envía el resumen del pedido al cliente');
+    assert.equal(resumen.sugerenciaId, sugerenciaId);
+    assert.match(resumen.respuesta, /Total: 60[.,]000 Gs/);
+    assert.match(resumen.respuesta, /Pago: Efectivo/);
+    assert.equal(f.calls.inbox.some(call => call.accion === 'atencion_confirmar_pedido'), true);
+    assert.match(f.nodes.get('mbia-atencion-status').textContent, /resumen enviado al cliente/);
+    f.ia.destroy();
+});
+
 test('automatización TPV: solicita turnos con sesión admin y se detiene al salir, sin procesos externos', async () => {
     const sim = createInboxSim();
     const handle = sim.handle;
@@ -3434,6 +3578,46 @@ test('bandeja oficial: Eliminar desde la lista borra el chat de Mi Barrio IA sin
     assert.match(list.innerHTML, /Bruno/);
     assert.match(f.nodes.get('mbia-wa-status').textContent, /Chat eliminado de Mi Barrio IA/);
     assert.match(f.nodes.get('mbia-wa-status').textContent, /WhatsApp quedó igual/);
+});
+
+test('bandeja oficial: interruptor IA por contacto arranca apagado y se activa desde la fila', async () => {
+    const sim = createInboxSim();
+    sim.addConversation('595981123456', {
+        nombre: 'Ana Pérez',
+        mensajes: [frontMessage('m1', 'cliente', 'Quiero una muzza', { fechaMs: 1766300001000 })],
+    });
+    const handle = sim.handle;
+    sim.handle = async body => {
+        if (body.accion === 'atencion_conversacion') {
+            sim.calls.push(body);
+            return {
+                status: 200,
+                body: { ok: true, envioEnCurso: false,
+                    conversacion: { id: body.conversacionId, iaActiva: body.iaActiva } },
+            };
+        }
+        return handle(body);
+    };
+    const f = frontendFixture({ inbox: sim });
+    f.ia.open();
+    await f.settle();
+    const list = f.nodes.get('mbia-wa-list');
+    assert.match(list.innerHTML, /data-mbia-wa-ia-toggle="595981123456"/, 'cada contacto trae su interruptor');
+    assert.match(list.innerHTML, /aria-checked="false"[^>]*>IA OFF</, 'empieza apagado');
+    const clickToggle = () => list.emit('click', { target: {
+        closest: selector => selector === '[data-mbia-wa-ia-toggle]'
+            ? { dataset: { mbiaWaIaToggle: '595981123456' }, disabled: false } : null,
+    } });
+    await clickToggle();
+    await f.settle();
+    const guardado = f.calls.inbox.find(call => call.accion === 'atencion_conversacion');
+    assert.ok(guardado, 'guarda el interruptor en el servidor');
+    assert.equal(guardado.conversacionId, '595981123456');
+    assert.equal(guardado.iaActiva, true);
+    assert.match(list.innerHTML, /aria-checked="true"[^>]*>IA ON</);
+    assert.match(f.nodes.get('mbia-wa-status').textContent, /IA activada/);
+    assert.equal(f.calls.ia.length, 0, 'activar la IA no llama al modelo');
+    assert.equal(f.saves, 0);
 });
 
 test('bandeja oficial: lista pendientes, lee chat, interpreta sin guardar, confirma una vez y recibe mensajes nuevos', async () => {
@@ -4230,4 +4414,13 @@ test('Atención IA: si falla el guardado del TPV no confirma la sugerencia y per
     assert.doesNotMatch(f2.nodes.get('mbia-atencion-meta').textContent, /Pedido confirmado en TPV/);
     assert.equal(f2.nodes.get('mbia-atencion-tpv').textContent, 'Revisar pedido en TPV');
     assert.ok(f2.toasts.some(message => /Pedido guardado/.test(message)));
+});
+
+test('pagos: el alias de transferencia es el mismo en el checkout, el TPV y el asistente', async () => {
+    const fs = await import('node:fs/promises');
+    for (const name of ['index.html', 'mi-barrio-tpv-celular/ia-respuesta.js', 'server/atencion-ia.js']) {
+        const text = await fs.readFile(new URL('../' + name, import.meta.url), 'utf8');
+        assert.match(text, /5714284/, name + ' comparte el alias');
+        assert.match(text, /Silver Escobar/, name + ' comparte el titular');
+    }
 });

@@ -935,6 +935,8 @@ export function createMiBarrioIA(context = {}) {
     let negocioContext = null;
     let whatsappRevision = 0;
     let atencionRevision = 0;
+    let autoCreando = false;
+    const autoCreados = new Set();
     const cambiandoIA = new Set();
     const eliminandoChats = new Set();
     const whatsapp = {
@@ -1261,7 +1263,7 @@ export function createMiBarrioIA(context = {}) {
                     sin_trabajo: 'Listo para responder.',
                     respuesta_preparada: 'Respuesta lista. Comprobando antes de enviar…',
                     respondida: 'Respuesta enviada por YCloud.',
-                    pedido_listo: 'Pedido listo para revisión y confirmación humana.',
+                    pedido_listo: 'Pedido completo: se crea y se envía el resumen si Mi Barrio IA está abierto.',
                     envio_incierto: 'Envío incierto: requiere revisión. No se reintentará automáticamente.',
                     worker_ocupado: 'Otro TPV está atendiendo este turno.',
                     worker_vencido: 'Turno vencido; se retomará de forma segura.',
@@ -1274,8 +1276,14 @@ export function createMiBarrioIA(context = {}) {
                 $('mbia-auto-status').dataset.state = data.estado;
                 if (data.estado === 'respuesta_preparada') delay = 100;
                 if (data.estado === 'atencion_inactiva') delay = 15000;
-                if (data.estado !== 'sin_trabajo' && data.estado !== 'atencion_inactiva' &&
-                    state.open && state.pestana === 'asistente' && !cambiandoIA.size) void refrescarWhatsapp();
+                const refrescar = state.open && !cambiandoIA.size && (data.estado === 'pedido_listo' ||
+                    (data.estado !== 'sin_trabajo' && data.estado !== 'atencion_inactiva' &&
+                        state.pestana === 'asistente'));
+                if (refrescar) await refrescarWhatsapp();
+                // Pedido completo: el TPV lo crea y envía el resumen por WhatsApp.
+                // Con la automatización pausada, todo queda para revisión manual.
+                const pausada = data.estado === 'atencion_inactiva' || data.estado === 'automatizacion_no_configurada';
+                if (state.open && !cambiandoIA.size && !pausada) void crearPedidoAutomatico();
             } catch (error) {
                 if (epoch === autoEpoch) {
                     $('mbia-auto-status').textContent = 'Conexión interrumpida. La atención queda guardada, sin reenvíos inciertos.';
@@ -1922,6 +1930,61 @@ export function createMiBarrioIA(context = {}) {
         }
     }
 
+    // Pedido automático: cuando el asistente ya interpretó un pedido completo, el
+    // TPV lo crea con el mismo flujo del administrador y envía el resumen al
+    // cliente por WhatsApp. Si algo no está perfecto, queda en «Pedido listo».
+    async function crearPedidoAutomatico() {
+        if (soloManual || autoCreando || !inboxEndpoint) return false;
+        if (!state.open) return false;
+        if (state.draft || state.loading || state.confirming || state.revalidando ||
+            state.editandoFormulario || state.whatsappPedido) return false;
+        // Nunca pisar lo que el operador está escribiendo en la IA manual.
+        if (String(input.value || '').trim() || state.images.length) return false;
+        if (whatsapp.cargandoLista || whatsapp.cargandoChat || whatsapp.viendo) return false;
+        if (atencion.edicion || atencion.enviando || atencion.procesando || atencion.guardando) return false;
+        if (typeof context.puedeAutomatizar === 'function' && !context.puedeAutomatizar()) return false;
+        const pendiente = whatsapp.lista.find(item => item && item.iaPedidoListo &&
+            !autoCreados.has(String(item.iaPedidoListo)));
+        if (!pendiente) return false;
+        const sugerenciaId = String(pendiente.iaPedidoListo);
+        // Tampoco cambiar la sugerencia que el operador tiene abierta en pantalla.
+        if (atencion.seleccionadaId && atencion.seleccionadaId !== sugerenciaId) return false;
+        autoCreados.add(sugerenciaId);
+        autoCreando = true;
+        try {
+            await cargarAtencion({ silencioso: true });
+            const suggestion = atencion.sugerencias.find(item => item && item.id === sugerenciaId);
+            if (!suggestion || suggestion.estado !== 'pendiente' || suggestion.pedidoConfirmado === true ||
+                suggestion.pedidoVencido === true || !isObject(suggestion.pedido)) return false;
+            atencion.seleccionadaId = sugerenciaId;
+            await revisarPedidoAtencion();
+            if (!state.draft || !state.draft.listo || state.draft.errores.length) {
+                setAtencionStatus('El pedido automático quedó para revisión manual.', 'warn');
+                return false;
+            }
+            await confirmar();
+            if (!state.replyConfirmed) return false;
+            const resumen = String(state.replyText || '').trim();
+            if (!resumen) return false;
+            try {
+                await llamarInbox({ accion: 'atencion_resumen', sugerenciaId, respuesta: resumen });
+                setAtencionStatus('Pedido creado y resumen enviado al cliente por WhatsApp.', 'ok');
+            } catch (e) {
+                setAtencionStatus('El pedido se creó, pero no se pudo enviar el resumen: ' +
+                    (e && e.message ? e.message : 'error'), 'warn');
+            }
+            await cargarAtencion({ silencioso: true });
+            await refrescarWhatsapp();
+            return true;
+        } catch (e) {
+            setAtencionStatus('El pedido automático quedó para revisión: ' +
+                (e && e.message ? e.message : 'error'), 'warn');
+            return false;
+        } finally {
+            autoCreando = false;
+        }
+    }
+
     function marcarSugerenciaConfirmadaLocal(sugerenciaId, pedidoId) {
         const item = atencion.sugerencias.find(sugerencia => sugerencia && sugerencia.id === sugerenciaId);
         if (!item) return;
@@ -1974,11 +2037,16 @@ export function createMiBarrioIA(context = {}) {
                     const pend = Number(item && item.pendientes) || 0;
                     const bloqueado = state.loading || state.confirming || state.revalidando ||
                         state.editandoFormulario || whatsapp.cargandoLista || whatsapp.cargandoChat;
+                    const iaActiva = !!(item && item.iaActiva === true);
+                    const iaAviso = iaActiva
+                        ? 'Desactivar la IA de este contacto'
+                        : 'Activar la IA de este contacto (empieza apagada)';
                     return `<div class="mbia-wa-item"><button type="button" class="mbia-wa-open" data-mbia-wa-conv="${esc(id)}">` +
                         `<span class="mbia-wa-item-top"><strong>${esc(nombre)}</strong><em>${esc(telefono)}</em></span>` +
                         `<span class="mbia-wa-item-preview">${esc(String(item && item.ultimoMensaje || '[Mensaje]'))}</span>` +
                         `<span class="mbia-wa-item-meta">${pend ? `<b>${pend} pendiente${pend === 1 ? '' : 's'}</b>` : '<b>Sin pendientes</b>'}` +
                         `<span>${esc(formatoFechaWhatsapp(item && item.ultimoFecha))}</span></span></button>` +
+                        `<button type="button" class="mbia-wa-ia${iaActiva ? ' is-on' : ''}" data-mbia-wa-ia-toggle="${esc(id)}" role="switch" aria-checked="${iaActiva ? 'true' : 'false'}" aria-label="${esc(iaAviso)}" title="${esc(iaAviso)}" ${cambiandoIA.has(id) ? 'disabled' : ''}>IA ${iaActiva ? 'ON' : 'OFF'}</button>` +
                         `<div class="mbia-wa-actions-col">` +
                         (soloManual ? `<button type="button" class="mbia-btn mbia-btn-primary mbia-btn-small" data-mbia-wa-interpretar-conv="${esc(id)}" ${!pend || bloqueado ? 'disabled' : ''}>Interpretar</button>` : '') +
                         `<button type="button" class="mbia-btn mbia-btn-ghost mbia-btn-small" data-mbia-wa-eliminar-conv="${esc(id)}" ${bloqueado || eliminandoChats.has(id) ? 'disabled' : ''} title="Eliminar este chat de Mi Barrio IA (WhatsApp no se modifica)">Eliminar</button>` +
@@ -2685,9 +2753,11 @@ export function createMiBarrioIA(context = {}) {
         const hash = huellaPedido(state.draft);
         const last = leerUltimoPedido(storage);
         if (last && last.h === hash && Date.now() - last.at < IA_DUPLICATE_WINDOW_MS) {
-            const proceed = typeof win.confirm === 'function'
+            // En modo automático nunca se crea un duplicado sin preguntar: queda
+            // como «Pedido listo» para que lo revise el administrador.
+            const proceed = autoCreando ? false : (typeof win.confirm === 'function'
                 ? win.confirm('Ya se guardó un pedido idéntico hace menos de 2 minutos.\n\n¿Crear otro igual?')
-                : false;
+                : false);
             if (!proceed) return;
         }
         let waPedido = null;
@@ -3021,6 +3091,13 @@ export function createMiBarrioIA(context = {}) {
         waBack.addEventListener('click', volverListaWhatsapp);
         waList.addEventListener('click', (event) => {
             if (whatsapp.cargandoLista || whatsapp.cargandoChat) return;
+            const iaToggle = event.target && event.target.closest ? event.target.closest('[data-mbia-wa-ia-toggle]') : null;
+            if (iaToggle) {
+                if (iaToggle.disabled) return;
+                const id = iaToggle.dataset && iaToggle.dataset.mbiaWaIaToggle;
+                const item = whatsapp.lista.find(entry => entry && entry.id === id);
+                return cambiarIAConversacion(id, !(item && item.iaActiva === true));
+            }
             const eliminar = event.target && event.target.closest ? event.target.closest('[data-mbia-wa-eliminar-conv]') : null;
             if (eliminar) {
                 if (eliminar.disabled) return;

@@ -230,6 +230,14 @@ La sección **Atención IA** (`#mbia-atencion`) está separada de **WhatsApp** (
 7. **Revisar pedido en TPV**: prepara el borrador con el menú vigente del TPV y completa el celular desde la conversación; **no** reclama ni marca mensajes de WhatsApp y **no** guarda nada. El admin revisa en la vista previa del TPV y confirma con el flujo existente (`confirmarBorrador`/`guardarNuevo`). Si el guardado falla, no se llama a `atencion_confirmar_pedido`, se conserva el borrador y se puede reintentar. Si el guardado funciona, se llama `atencion_confirmar_pedido` para guardar la metadata; si esa llamada falla, el pedido ya quedó guardado y se muestra un aviso `warn` para actualizar la lista. El backend nunca crea pedidos ni ejecuta operaciones.
 8. Cerrar sesión o destruir el componente limpia el estado de Atención IA (revisión, selección y edición pendientes).
 
+### 5.2 Pedido automático y datos de pago
+
+- **Pedido completo**: cuando el turno automático deja una sugerencia con `pedido` (sin faltantes ni bloqueantes), el TPV la crea sola con el mismo guardado del administrador y envía al cliente el resumen del pedido con `atencion_resumen` (pizzas, delivery, total, pago y, si es transferencia, alias y titular). Requiere Mi Barrio IA abierto, sin borrador, sin texto en curso y con el formulario de nuevo pedido cerrado; si no se cumple, queda como **Pedido listo** para revisión manual.
+- **Un pedido, un resumen**: `atencion_resumen` exige `pedidoConfirmado` y usa un lock propio (`{sugerenciaId}-resumen`), así el mensaje no se duplica.
+- **Pago por defecto**: si el cliente no indicó medio de pago se asume `efectivo` (normalización del servidor y respuesta del TPV).
+- **Transferencia**: el alias `5714284` y el titular `Silver Escobar` se comparten en el checkout web, en la respuesta del TPV y en el contexto de la IA (`negocio.atencion.pagos`). Un test verifica que los tres lugares coincidan.
+- **Un solo TPV**: la creación automática corre en el navegador; usá una sola pestaña de TPV abierta para no duplicar altas.
+
 ## 6. Revisión de infraestructura antes de desplegar
 
 - `vercel.json` configura `maxDuration: 30` para `api/ycloud-inbox.js` y `api/mi-barrio-ia.js` (las llamadas de atención IA pueden tardar más que el default). Vercel detecta automáticamente `api/ycloud-webhook.js` y `api/ycloud-inbox.js` por estar en `api/`. `server/ycloud.js` y `server/atencion-ia.js` quedan fuera de `api/` y no se exponen como endpoints.

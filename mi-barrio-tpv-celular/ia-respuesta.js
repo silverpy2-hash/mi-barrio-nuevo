@@ -1,4 +1,8 @@
 // Local customer response: uses ONLY the validated, priced draft. Never calls AI.
+
+// Mismo alias que el checkout web (index.html) y que el asistente (server/atencion-ia.js).
+export const TRANSFERENCIA = { alias: '5714284', titular: 'Silver Escobar' };
+
 export function crearRespuestaPedido(draft, menu, minutos) {
     if (!draft?.listo || draft.accion !== 'pedido') return '';
     const gs = n => Number(n || 0).toLocaleString('es-PY') + ' Gs';
@@ -20,6 +24,9 @@ export function crearRespuestaPedido(draft, menu, minutos) {
     lines.push(`*Total: ${gs(draft.total)}*`);
     const pagos = { efectivo: 'Efectivo', transferencia: 'Transferencia', pos: 'POS' };
     if (pagos[draft.pago]) lines.push('Pago: ' + pagos[draft.pago]);
+    if (draft.pago === 'transferencia') {
+        lines.push('Alias ' + TRANSFERENCIA.alias + ' · ' + TRANSFERENCIA.titular);
+    }
     const tiempo = Number(minutos);
     const estimado = Number.isFinite(tiempo) && tiempo > 0 ? Math.round(tiempo) : draft.tipo === 'delivery' ? 25 : 10;
     lines.push(draft.tipo === 'delivery'

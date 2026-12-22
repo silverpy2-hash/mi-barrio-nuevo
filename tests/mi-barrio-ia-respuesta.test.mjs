@@ -26,3 +26,18 @@ test('customer reply excludes internal notes without changing the order', () => 
         assert.equal(crearRespuestaPedido({ ...draft, cliente: { notas: null } }, menu, 25), reply);
     }
 });
+
+test('transferencia: la respuesta incluye el alias y el titular del local', () => {
+    const draft = {
+        listo: true, accion: 'pedido', tipo: 'retiro',
+        cliente: { notas: null },
+        pizzas: [{ tamano: 'grande', sabores: ['Muzza'], borde: false, precio: 60000 }],
+        extras: [], descuento: 0, envio: 0, total: 60000, pago: 'transferencia',
+    };
+    const menu = { tamanos: { grande: { nombre: 'Pizza Grande' } } };
+    const reply = crearRespuestaPedido(draft, menu, 10);
+    assert.match(reply, /Pago: Transferencia/);
+    assert.match(reply, /Alias 5714284 . Silver Escobar/);
+    const efectivo = crearRespuestaPedido({ ...draft, pago: 'efectivo' }, menu, 10);
+    assert.doesNotMatch(efectivo, /5714284|Silver Escobar/);
+});
