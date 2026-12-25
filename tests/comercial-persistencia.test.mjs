@@ -402,6 +402,23 @@ for (const path of ['panel_nuevo.html', 'mi-barrio-tpv-celular/index.html']) {
         await context.guardarAgregado();
         assert.equal(prints, 0);
     });
+    test(path + ': caja shows sales minus monetary expenses and keeps cash-only expected balance', () => {
+        const html = readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+        const start = html.indexOf('function bloquePagos(');
+        const end = html.indexOf('function bloqueGastos(', start);
+        assert.ok(start > 0 && end > start);
+        const context = vm.createContext({ gs: n => String(n),
+            PAGOS: { efectivo: { icono: '💵', label: 'Efectivo' }, transferencia: { icono: '🏦', label: 'Transferencia' }, pos: { icono: '💳', label: 'POS' } } });
+        vm.runInContext(html.slice(start, end), context);
+        const out = context.bloquePagos({ efectivo: 100000, transferencia: 50000, pos: 0, sinDefinir: 0 }, 25000, 200000, 10000, 40000);
+        assert.ok(out.includes('Gastos y devoluciones en efectivo'));
+        assert.ok(out.includes('Efectivo esperado en caja') && out.includes('>85000<'));
+        assert.ok(out.includes('Ventas − egresos (no ganancia neta)') && out.includes('>160000<'));
+        assert.ok(!out.includes('175000'));
+        assert.ok(html.includes('bloquePagos(r.porPago, r.caja.gastosEfectivo + r.caja.reembolsosEfectivo, r.total, fondo, r.totalGastos)'));
+        assert.ok(html.includes('bloquePagos(c.porPago, c.finanzas ? c.finanzas.gastosEfectivo + c.finanzas.reembolsosEfectivo : c.totalGastos || 0, c.total, c.fondo || 0, c.totalGastos || 0)'));
+        assert.ok(html.includes('Los pedidos en curso ya cobrados suman en forma de pago y efectivo esperado y bloquean el cierre hasta entregarlos o cancelarlos.'));
+    });
 }
 test('private economics and immutable records have narrow rules in both proposals', () => {
     for (const path of ['reglas_firestore (2).txt', 'tpv-push-backend/firestore.rules.proposed.txt']) {

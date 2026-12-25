@@ -3233,7 +3233,7 @@
             return `<div class="bg-white rounded-2xl border border-neutral-200 p-4 space-y-1.5"><div class="text-xs font-semibold uppercase tracking-wider text-neutral-500">Por tipo de pedido</div>${filas}</div>`;
         }
 
-        function bloquePagos(pp, tg, total, fo) {
+        function bloquePagos(pp, tg, total, fo, egresos = tg) {
             const filas = Object.entries(PAGOS).map(([k, v]) => `<div class="flex justify-between text-sm"><span>${v.icono} ${v.label}</span><span class="font-semibold">${gs(pp[k] || 0)}</span></div>`).join('');
             const sin = pp.sinDefinir > 0 ? `<div class="flex justify-between text-sm text-amber-700"><span>⚠️ Sin forma de pago</span><span class="font-semibold">${gs(pp.sinDefinir)}</span></div>` : '';
             return `
@@ -3241,9 +3241,9 @@
                     <div class="text-xs font-semibold uppercase tracking-wider text-neutral-500">Por forma de pago</div>
                     ${filas}${sin}
                     <div class="border-t pt-2 mt-2 space-y-1">
-                        ${fo > 0 ? `<div class="flex justify-between text-sm"><span>🏦 Fondo inicial</span><span class="font-semibold">+ ${gs(fo)}</span></div>` : ''}<div class="flex justify-between text-sm"><span>Gastos</span><span class="font-semibold text-red-700">− ${gs(tg)}</span></div>
+                        ${fo > 0 ? `<div class="flex justify-between text-sm"><span>🏦 Fondo inicial</span><span class="font-semibold">+ ${gs(fo)}</span></div>` : ''}<div class="flex justify-between text-sm"><span>Gastos y devoluciones en efectivo</span><span class="font-semibold text-red-700">− ${gs(tg)}</span></div>
                         <div class="flex justify-between text-sm"><span>💵 Efectivo esperado en caja</span><span class="font-bold">${gs((fo || 0) + (pp.efectivo || 0) - tg)}</span></div>
-                         <div class="flex justify-between text-sm"><span>Ventas − egresos (no ganancia neta)</span><span class="font-bold">${gs(total - tg)}</span></div>
+                         <div class="flex justify-between text-sm"><span>Ventas − egresos (no ganancia neta)</span><span class="font-bold">${gs(total - egresos)}</span></div>
                     </div>
                 </div>`;
         }
@@ -3311,10 +3311,10 @@
                 const r = resumenActual();
                 const hayAlgo = r.entregados.length + r.cancelados.length + gastos.length > 0;
                 if (r.caja.gastosSinMedio) mostrarError('Arqueo provisional: hay gastos sin medio de pago. Usá Editar en los gastos antes de cerrar; no se supone que fueron en efectivo.');
-                cont.innerHTML = bloqueFondo() + bloqueResumen(r) + bloqueTipos(r.porTipo) + bloquePagos(r.porPago, r.caja.gastosEfectivo + r.caja.reembolsosEfectivo, r.total, fondo) + bloqueGastos() + bloqueComparar(r) + bloqueHoras(r) + bloqueExtra(r) + bloqueArqueo(r) +
+                cont.innerHTML = bloqueFondo() + bloqueResumen(r) + bloqueTipos(r.porTipo) + bloquePagos(r.porPago, r.caja.gastosEfectivo + r.caja.reembolsosEfectivo, r.total, fondo, r.totalGastos) + bloqueGastos() + bloqueComparar(r) + bloqueHoras(r) + bloqueExtra(r) + bloqueArqueo(r) +
                     (r.caja.devolucionesPendientes.length ? `<div class="bg-amber-50 border border-amber-300 rounded-xl p-4 text-sm"><b>Revisá las devoluciones antes de cerrar:</b> estos pedidos cancelados figuran cobrados. Confirmá cuánto devolviste (0 si no hubo devolución).<div class="flex flex-wrap gap-2 mt-2">${r.caja.devolucionesPendientes.map(p => `<button type="button" data-revisar-devolucion="${esc(p.id)}" class="bg-amber-100 font-bold rounded-lg px-3 py-2">💸 ${esc(numeroCorto(p))} · Devolución</button>`).join('')}</div></div>` : '') +
                     `<div class="bg-white border rounded-xl p-4 text-sm">Ventas entregadas (incluye pendientes): <b>${gs(r.financiero.netas)}</b> · Cobrado: <b>${gs(r.financiero.cobrado)}</b> · Pendiente: <b>${gs(r.financiero.pendiente)}</b><br>Compras: ${gs(r.financiero.compras)} · Costo producción conocido: ${gs(r.financiero.costoProduccion)} · <b>Ganancia neta no confirmada</b> hasta completar costos y gastos. Ver Estadísticas.<br>Solo egresos en efectivo afectan el arqueo. Pedidos pendientes de cobro quedan abiertos.</div>` +
-                    (r.enCurso.length ? `<p class="text-sm text-amber-900 bg-amber-100 border border-amber-300 rounded-xl px-4 py-3">⚠️ Hay ${r.enCurso.length} pedido(s) en curso. No entran en este cierre: quedan en el panel para el próximo.</p>` : '') +
+                    (r.enCurso.length ? `<p class="text-sm text-amber-900 bg-amber-100 border border-amber-300 rounded-xl px-4 py-3">⚠️ Hay ${r.enCurso.length} pedido(s) en curso. No entran en este cierre: quedan en el panel para el próximo.${r.enCurso.some(p => p.pagado === true) ? ' Los pedidos en curso ya cobrados suman en forma de pago y efectivo esperado y bloquean el cierre hasta entregarlos o cancelarlos.' : ''}</p>` : '') +
                      `<button type="button" id="btn-cerrar-caja" ${hayAlgo ? '' : 'disabled'} class="w-full bg-neutral-900 hover:bg-black disabled:opacity-40 text-white font-bold py-3 rounded-xl transition">🔒 Cerrar caja y limpiar panel</button>
                      <p class="text-xs text-neutral-500 text-center">Se guarda el reporte en el historial y los pedidos entregados y cancelados salen del panel.</p>`;
                 if ($('gasto-concepto')) { $('gasto-concepto').value = vc; $('gasto-monto').value = vm; }
@@ -3339,7 +3339,7 @@
                         <div class="mt-3 space-y-2">
                             <div class="text-xs text-neutral-500">Cerrado ${esc(fechaCorta(c.cerradoMs))} por ${esc(c.cerradoPor)} · Cancelados: ${esc(c.cantidadCancelados)} · Pizzas: ${esc(c.pizzas)}</div>
                             ${(c.porTamano || []).map(t => `<div class="flex justify-between text-sm"><span>${esc(t.cantidad)} × ${esc(t.nombre)}</span><span>${gs(t.monto)}</span></div>`).join('')}
-                            ${c.porTipo ? bloqueTipos(c.porTipo) : ''}${c.porPago ? bloquePagos(c.porPago, c.finanzas ? c.finanzas.gastosEfectivo + c.finanzas.reembolsosEfectivo : c.totalGastos || 0, c.total, c.fondo || 0) : ''}${bloqueHoras(c)}${bloqueExtra(c)}${difHtml(c)}
+                            ${c.porTipo ? bloqueTipos(c.porTipo) : ''}${c.porPago ? bloquePagos(c.porPago, c.finanzas ? c.finanzas.gastosEfectivo + c.finanzas.reembolsosEfectivo : c.totalGastos || 0, c.total, c.fondo || 0, c.totalGastos || 0) : ''}${bloqueHoras(c)}${bloqueExtra(c)}${difHtml(c)}
                             ${c.finanzas ? `<div class="text-sm border rounded-lg p-3">Bruto: ${gs(c.finanzas.brutas)} · Descuentos: ${gs(c.finanzas.descuentos)} · Delivery: ${gs(c.finanzas.delivery)}<br>Costo producción conocido: ${gs(c.finanzas.costoProduccion)} · Reparto: ${gs(c.finanzas.costoReparto)} · Compras: ${gs(c.finanzas.compras)}<br>Ganancia neta: ${c.finanzas.gananciaNeta == null ? 'No confirmada (faltan costos o gastos)' : gs(c.finanzas.gananciaNeta)} · Jornada ${esc(c.jornada)} · ${esc(c.zonaHoraria)}</div>` : '<p class="text-xs text-amber-700">Cierre histórico: sin costos de producción verificables; ventas menos gastos no es ganancia neta.</p>'}
                             <div class="border-t pt-2">${filas}</div>
                             <button type="button" data-imprimir-cierre="${esc(c.id)}" class="text-xs bg-blue-100 hover:bg-blue-200 text-blue-800 font-bold px-3 py-2 rounded-xl">🖨️ Imprimir reporte</button>

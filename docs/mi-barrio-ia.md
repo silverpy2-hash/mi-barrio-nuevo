@@ -62,11 +62,12 @@ breve, por ejemplo `✅ Mesa 1 cobrada en efectivo.`; si falla, se muestra una
 sola vez el motivo. El campo de instrucciones se limpia solo tras una operación
 exitosa.
 
-El cobro ya no fuerza `en_camino`: un pedido entregado queda entregado, retiro y
-local conservan su estado, y delivery avanza solo al siguiente paso permitido
-(`nuevo → preparacion`, `preparacion → en_camino`, `en_camino` se mantiene). La
-transacción del pago escribe solo las claves del cobro manual (`pago`, `pagado`,
-`recibido`, `vuelto`, `estado`, `cobradoEn`). La marca `ticketImpreso: false`
+El cobro mueve el pedido directamente a `entregado`, sea cual sea su tipo
+(`delivery`, `retiro`, `local`) y su estado abierto previo (`nuevo`,
+`preparacion`, `en_camino` o `entregado`). Cancelados, archivados, ya cobrados o
+cerrados en caja se rechazan sin escribir. La transacción del pago escribe solo
+las claves del cobro manual (`pago`, `pagado`, `recibido`, `vuelto`, `estado`,
+`cobradoEn`). La marca `ticketImpreso: false`
 para la impresión remota se escribe **después** y best-effort, igual que el
 cobro manual: si las reglas no aceptan ese campo, el cobro ya quedó registrado y
 la PC principal puede reimprimirlo desde el panel. `reglas_firestore (2).txt`

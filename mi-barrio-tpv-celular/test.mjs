@@ -170,7 +170,7 @@ test('web promotion preserves existing manual-order totals in both panels', () =
     }
 });
 
-test('new app wires admin gate, push and en_camino invariant into the UI', () => {
+test('new app wires admin gate, push and payment handoff into the UI', () => {
     const html = read('./index.html');
     assert.ok(html.includes('<title>Mi Barrio - TPV Celular</title>'));
     assert.ok(html.includes('resolveAdminAccess'));
@@ -371,27 +371,17 @@ const paymentMod = () => import('./push-helpers.js');
 
 const CUR = Object.freeze({ total: 50000, estado: 'entregado', pagado: false, tipo: 'retiro', origen: 'local' });
 
-test('buildPaymentPlan: delivery advances only inside its flow; other types keep their state', async () => {
+test('buildPaymentPlan: any open order, regardless of type or previous state, moves to entregado', async () => {
     const { buildPaymentPlan } = await paymentMod();
-    const casos = [
-        ['delivery', 'nuevo', 'preparacion'],
-        ['delivery', 'preparacion', 'en_camino'],
-        ['delivery', 'en_camino', 'en_camino'],
-        ['delivery', 'entregado', 'entregado'],
-        ['retiro', 'nuevo', 'nuevo'],
-        ['retiro', 'preparacion', 'preparacion'],
-        ['retiro', 'entregado', 'entregado'],
-        ['local', 'nuevo', 'nuevo'],
-        ['local', 'preparacion', 'preparacion'],
-        [undefined, 'entregado', 'entregado'],
-    ];
-    for (const [tipo, estado, esperado] of casos) {
-        const r = buildPaymentPlan({ cur: { ...CUR, tipo, estado }, metodo: 'efectivo', recibido: 50000, isAdmin: true });
-        assert.equal(r.ok, true, `${tipo}/${estado}`);
-        assert.equal(r.update.estado, esperado, `${tipo}/${estado}`);
-        assert.equal(r.update.pagado, true);
-        assert.equal(r.update.pago, 'efectivo');
-        assert.deepEqual(Object.keys(r.update).sort(), ['estado', 'pagado', 'pago', 'recibido', 'vuelto']);
+    for (const tipo of ['delivery', 'retiro', 'local', undefined]) {
+        for (const estado of ['nuevo', 'preparacion', 'en_camino', 'entregado']) {
+            const r = buildPaymentPlan({ cur: { ...CUR, tipo, estado }, metodo: 'efectivo', recibido: 50000, isAdmin: true });
+            assert.equal(r.ok, true, `${tipo}/${estado}`);
+            assert.equal(r.update.estado, 'entregado', `${tipo}/${estado}`);
+            assert.equal(r.update.pagado, true);
+            assert.equal(r.update.pago, 'efectivo');
+            assert.deepEqual(Object.keys(r.update).sort(), ['estado', 'pagado', 'pago', 'recibido', 'vuelto']);
+        }
     }
 });
 
@@ -431,9 +421,9 @@ test('buildPaymentPlan: already-paid latest state rejects with no update (stale 
     assert.equal(r.update, undefined);
 });
 
-test('buildPaymentPlan: canceled/archived orders fail closed as invalid business inputs', async () => {
+test('buildPaymentPlan: canceled/archived/unknown states fail closed as invalid business inputs', async () => {
     const { buildPaymentPlan } = await paymentMod();
-    for (const estado of ['cancelado', 'archivado']) {
+    for (const estado of ['cancelado', 'archivado', 'desconocido']) {
         const r = buildPaymentPlan({ cur: { ...CUR, estado }, metodo: 'efectivo', recibido: 50000, isAdmin: true });
         assert.equal(r.ok, false, estado);
         assert.equal(r.reason, 'not-chargeable');

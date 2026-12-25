@@ -72,26 +72,25 @@ export function buildGenericNotification(payload = {}) {
 }
 
 // ===== Payment (cobro) effect =====
-// The payment is recorded independently of the delivery stage:
-//  - a delivered order stays entregado;
-//  - retiro/local orders keep their current state (never en_camino);
-//  - delivery orders follow the existing forward flow:
-//    nuevo -> preparacion, preparacion -> en_camino, en_camino stays, entregado stays.
-// Every target is either the current state or a transition already allowed by
-// estadoPermitido() in the live Firestore rules, so no rules change is needed.
-// tipo/origen are never rewritten.
+// Charging an order records the payment and moves it directly to entregado,
+// regardless of its type or open state (nuevo, preparacion, en_camino or
+// entregado). Canceled/archived orders, orders already paid and orders closed
+// in a till are rejected without an update. The target is a transition already
+// allowed by estadoPermitido() in the Firestore rules, so no rules change is
+// needed. tipo/origen are never rewritten.
 //
 // buildPaymentPlan is authoritative: callers MUST pass the LATEST document data
 // (read inside the transaction), not the list snapshot, so a stale view cannot
 // double-charge or write over a canceled/paid order. Every rejection returns an
 // update: undefined plan so a rejected input can never reach Firestore.
+const ESTADOS_COBRABLES = ['nuevo', 'preparacion', 'en_camino', 'entregado'];
 export function buildPaymentPlan({ cur, metodo, recibido, isAdmin } = {}) {
     const PAGOS_OK = ['efectivo', 'transferencia', 'pos'];
     if (!isAdmin) return { ok: false, reason: 'not-admin' };
     const latest = cur && typeof cur === 'object' ? cur : {};
     if (latest.pagado === true) return { ok: false, reason: 'already-paid' };
     const estado = String(latest.estado || 'nuevo');
-    if (estado === 'cancelado' || estado === 'archivado' || latest.cierreId) {
+    if (latest.cierreId || !ESTADOS_COBRABLES.includes(estado)) {
         return { ok: false, reason: 'not-chargeable' };
     }
     const t = Number(latest.total);
@@ -106,13 +105,6 @@ export function buildPaymentPlan({ cur, metodo, recibido, isAdmin } = {}) {
         if (rec < t) return { ok: false, reason: 'efectivo-incompleto', falta: t - rec };
     }
     const vuelto = efectivo ? rec - t : 0;
-    const tipoPedido = String(latest.tipo || '').toLowerCase();
-    const esDelivery = tipoPedido === 'delivery';
-    let estadoDestino = estado;
-    if (estado !== 'entregado' && esDelivery) {
-        if (estado === 'preparacion' || estado === 'en_camino') estadoDestino = 'en_camino';
-        else if (estado === 'nuevo') estadoDestino = 'preparacion';
-    }
     return {
         ok: true,
         // Payment + delivery-state keys only. cobradoEn is added by the caller
@@ -122,7 +114,7 @@ export function buildPaymentPlan({ cur, metodo, recibido, isAdmin } = {}) {
             pagado: true,
             recibido: efectivo ? rec : null,
             vuelto: efectivo ? vuelto : null,
-            estado: estadoDestino,
+            estado: 'entregado',
         },
         vuelto,
         total: t,

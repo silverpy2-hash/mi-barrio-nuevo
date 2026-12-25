@@ -193,14 +193,17 @@ test('operaciones devueltas por IA se validan antes de ejecutarse', () => {
     assert.equal(validarOperacionesIA([{ tipo: 'cobrar', ids: ['b2'] }], pedidos)[0].metodo, 'efectivo');
 });
 
-test('cobro respeta la entrega y rechaza cobros duplicados o cancelados', () => {
+test('cobro mueve el pedido a entregado y rechaza cobros duplicados o cancelados', () => {
     const fresco = { estado: 'preparacion', pagado: false, total: 50000, tipo: 'delivery' };
     const plan = buildPaymentPlan({ cur: fresco, metodo: 'transferencia', isAdmin: true });
     assert.equal(plan.ok, true);
-    assert.equal(plan.update.estado, 'en_camino');
+    assert.equal(plan.update.estado, 'entregado');
     assert.equal(plan.update.pagado, true);
-    assert.equal(buildPaymentPlan({ cur: { ...fresco, estado: 'entregado' }, metodo: 'efectivo', isAdmin: true }).update.estado, 'entregado');
-    assert.equal(buildPaymentPlan({ cur: { ...fresco, tipo: 'local' }, metodo: 'efectivo', isAdmin: true }).update.estado, 'preparacion');
+    for (const tipo of ['delivery', 'retiro', 'local']) {
+        for (const estado of ['nuevo', 'preparacion', 'en_camino', 'entregado']) {
+            assert.equal(buildPaymentPlan({ cur: { ...fresco, tipo, estado }, metodo: 'efectivo', isAdmin: true }).update.estado, 'entregado', `${tipo}/${estado}`);
+        }
+    }
     assert.equal(buildPaymentPlan({ cur: { ...fresco, pagado: true }, metodo: 'efectivo', isAdmin: true }).reason, 'already-paid');
     assert.equal(buildPaymentPlan({ cur: { ...fresco, estado: 'cancelado' }, metodo: 'efectivo', isAdmin: true }).reason, 'not-chargeable');
     assert.equal(buildPaymentPlan({ cur: { ...fresco, cierreId: 'c1' }, metodo: 'efectivo', isAdmin: true }).reason, 'not-chargeable');
@@ -271,6 +274,8 @@ test('IA cobra en una transacción y deja la marca de ticket aparte', async () =
     const result = await o.run('cobrar', ['a1', 'b2']);
     assert.equal(result.ok, false); assert.match(result.mensaje, /cobrado.*No se pudo/);
     assert.equal(o.writes.length, 1); assert.equal(o.writes[0].pagado, true);
+    assert.equal(o.writes[0].estado, 'entregado');
+    assert.equal(o.docs.get('a1').estado, 'entregado');
     assert.equal('ticketImpreso' in o.writes[0], false);
     assert.equal(o.tickets.length, 1); assert.equal(o.tickets[0].ticketImpreso, false);
 });
