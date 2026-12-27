@@ -993,17 +993,8 @@
                 grid-template-columns: repeat(2, minmax(0, 1fr));
                 gap: 14px;
             }
-            /* Only the fully folded overview reads down each column.
-               An open/new card keeps the existing grid and toggle behavior. */
-            body[data-tema-panel="moderno"] #lista:not(:has(> article[data-abierto="1"])) {
-                display: block;
-                column-count: 2;
-                column-gap: 14px;
-            }
-            body[data-tema-panel="moderno"] #lista:not(:has(> article[data-abierto="1"])) > article {
-                break-inside: avoid;
-                margin: 0 0 14px;
-            }
+            /* Folded and open cards share the same grid so opening a card
+               never reflows or moves the rest of the list. */
         }
 
         /* --- TEMA AVANZADO --- */
