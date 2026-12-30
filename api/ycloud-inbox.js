@@ -176,10 +176,13 @@ async function leer(fb, fetchFn, body) {
     if (!conversation) return { status: 404, body: { ok: false, error: 'No se encontró la conversación.' } };
     const docs = await runQuery(fb, `${CONVERSATIONS}/${id}`, {
         from: [{ collectionId: MESSAGES }],
-        orderBy: [{ field: { fieldPath: 'fechaMs' }, direction: 'ASCENDING' }],
+        // DESCENDING + reverse: en chats largos hay que ver los últimos 200
+        // mensajes. Con ASCENDING se mostraban los 200 más viejos y los nuevos
+        // desaparecían de la bandeja.
+        orderBy: [{ field: { fieldPath: 'fechaMs' }, direction: 'DESCENDING' }],
         limit: 200,
     }, { fetchFn });
-    const mensajes = docs.map(storedMessage);
+    const mensajes = docs.reverse().map(storedMessage);
     return {
         status: 200,
         body: {

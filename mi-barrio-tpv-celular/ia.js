@@ -1075,11 +1075,16 @@ export function createMiBarrioIA(context = {}) {
                         <div><span class="mbia-auto-eyebrow">WHATSAPP · MI BARRIO</span><h3>Atención, sin vueltas.</h3><p>La IA conversa. Vos confirmás los pedidos.</p></div>
                         <div id="mbia-auto-power-slot"></div>
                     </header>
-                    <div class="mbia-auto-summary"><p id="mbia-auto-status" class="mbia-wa-status" role="status" aria-live="polite">Esperando conexión del TPV.</p><span id="mbia-auto-count"></span><button type="button" id="mbia-asistente-refresh" class="mbia-btn mbia-btn-ghost mbia-btn-small">Actualizar</button></div>
+                    <div class="mbia-auto-summary"><p id="mbia-auto-status" class="mbia-wa-status" role="status" aria-live="polite">Esperando conexión del TPV.</p><span id="mbia-auto-count"></span><button type="button" id="mbia-asistente-refresh" class="mbia-btn mbia-btn-ghost mbia-btn-small">Actualizar</button><button type="button" id="mbia-asistente-eliminar-todas" class="mbia-btn mbia-btn-ghost mbia-btn-small mbia-auto-danger" title="Borra de Mi Barrio IA el historial y los pendientes de todas las conversaciones de la lista. WhatsApp no se modifica.">🗑 Eliminar todas</button></div>
                     <div id="mbia-auto-feedback"><p id="mbia-asistente-status" class="mbia-wa-status" role="status" aria-live="polite"></p></div>
                     <div class="mbia-auto-workspace">
                         <section class="mbia-auto-inbox" aria-label="Conversaciones">
                             <label class="mbia-auto-search">Buscar conversación<input type="search" id="mbia-asistente-search" placeholder="Nombre o teléfono" autocomplete="off"></label>
+                            <div class="mbia-auto-bulk" role="group" aria-label="IA en todas las conversaciones">
+                                <span>IA en todas:</span>
+                                <button type="button" id="mbia-asistente-ia-activar" class="mbia-btn mbia-btn-ghost mbia-btn-small" title="Activa la IA en cada conversación de la lista, con contexto nuevo. No cambia el interruptor general.">Activar</button>
+                                <button type="button" id="mbia-asistente-ia-desactivar" class="mbia-btn mbia-btn-ghost mbia-btn-small" title="Apaga la IA en cada conversación de la lista. WhatsApp no se modifica.">Desactivar</button>
+                            </div>
                             <div class="mbia-auto-filters" role="group" aria-label="Filtrar conversaciones">
                                 <button type="button" data-mbia-auto-filter="todas" aria-pressed="true">Todas</button><button type="button" data-mbia-auto-filter="activas" aria-pressed="false">IA activa</button><button type="button" data-mbia-auto-filter="revision" aria-pressed="false">Para revisar</button>
                             </div>
@@ -1153,6 +1158,8 @@ export function createMiBarrioIA(context = {}) {
     const asistenteEmptyHtml = $('mbia-asistente-empty').innerHTML;
     let asistenteFiltro = 'todas';
     let asistenteConversacionId = null;
+    let eliminandoTodas = false;
+    let cambiandoTodasIA = null; // null | 'activar' | 'desactivar'
     let asistenteTimer = null;
     let autoTimer = null;
     let autoEpoch = 0;
@@ -1196,7 +1203,7 @@ export function createMiBarrioIA(context = {}) {
             void refrescarWhatsapp();
             void cargarAtencion({ silencioso: true });
             if (typeof win.setInterval === 'function') asistenteTimer = win.setInterval(() => {
-                if (!state.open || atencionBusy() || cambiandoIA.size || whatsapp.cargandoLista || whatsapp.cargandoChat) return;
+                if (!state.open || atencionBusy() || cambiandoTodasIA !== null || cambiandoIA.size || whatsapp.cargandoLista || whatsapp.cargandoChat) return;
                 void refrescarWhatsapp();
             }, 30000);
         }
@@ -1217,6 +1224,23 @@ export function createMiBarrioIA(context = {}) {
                 (asistenteFiltro === 'activas' ? item.iaActiva === true : needsReview(item)));
         });
         $('mbia-auto-count').textContent = `${whatsapp.lista.filter(item => item.iaActiva === true).length} con IA · ${whatsapp.lista.filter(needsReview).length} para revisar`;
+        const eliminarTodasBoton = $('mbia-asistente-eliminar-todas');
+        if (eliminarTodasBoton) {
+            eliminarTodasBoton.disabled = eliminandoTodas || cambiandoTodasIA !== null || whatsapp.cargandoLista || !whatsapp.lista.length;
+            eliminarTodasBoton.textContent = eliminandoTodas ? 'Eliminando…' : '🗑 Eliminar todas';
+        }
+        const activarTodasBoton = $('mbia-asistente-ia-activar');
+        const desactivarTodasBoton = $('mbia-asistente-ia-desactivar');
+        const loteIA = cambiandoTodasIA !== null;
+        const bloqueoLoteIA = loteIA || eliminandoTodas || whatsapp.cargandoLista || cambiandoIA.size > 0 || !whatsapp.lista.length;
+        if (activarTodasBoton) {
+            activarTodasBoton.disabled = bloqueoLoteIA;
+            activarTodasBoton.textContent = cambiandoTodasIA === 'activar' ? 'Activando…' : 'Activar';
+        }
+        if (desactivarTodasBoton) {
+            desactivarTodasBoton.disabled = bloqueoLoteIA;
+            desactivarTodasBoton.textContent = cambiandoTodasIA === 'desactivar' ? 'Desactivando…' : 'Desactivar';
+        }
         $('mbia-asistente-empty').hidden = !!sugerenciaSeleccionada();
         asistenteList.innerHTML = list.length ? list.map(item => {
             const id = String(item.id || '');
@@ -1271,6 +1295,8 @@ export function createMiBarrioIA(context = {}) {
                     contexto_vencido: 'Contexto reiniciado. Esperando mensajes de hoy.',
                     respuesta_cancelada: 'Respuesta cancelada antes de enviar.',
                     limite_alcanzado: 'Límite mensual alcanzado.',
+                    historial_extenso: 'Historial muy largo: esta conversación acumuló demasiados mensajes pendientes. Reiniciá la IA o eliminá el chat para que vuelva a leer.',
+                    ventana_cerrada: 'Pasaron más de 24 h desde el último mensaje del cliente. Cuando vuelva a escribir, la IA retoma.',
                 };
                 $('mbia-auto-status').textContent = states[data.estado] || 'Estado de atención: ' + data.estado;
                 $('mbia-auto-status').dataset.state = data.estado;
@@ -1456,8 +1482,8 @@ export function createMiBarrioIA(context = {}) {
     }
 
     function atencionBusy() {
-        return atencion.cargando || atencion.guardando || atencion.procesando ||
-            atencion.enviando || atencion.descartando;
+        return eliminandoTodas || cambiandoTodasIA !== null || atencion.cargando || atencion.guardando ||
+            atencion.procesando || atencion.enviando || atencion.descartando;
     }
 
     function sugerenciaSeleccionada() {
@@ -1958,7 +1984,8 @@ export function createMiBarrioIA(context = {}) {
         if (soloManual || autoCreando || !inboxEndpoint) return false;
         if (typeof context.guardarPedidoIA !== 'function') return false;
         if (state.confirming || state.revalidando || state.editandoFormulario) return false;
-        if (atencion.enviando || atencion.procesando || atencion.guardando || cambiandoIA.size) return false;
+        if (atencion.enviando || atencion.procesando || atencion.guardando || cambiandoIA.size ||
+            cambiandoTodasIA !== null) return false;
         const pedidoListo = whatsapp.lista.find(item => item && item.iaPedidoListo &&
             !autoCreados.has(String(item.iaPedidoListo)));
         if (!pedidoListo) return false;
@@ -2174,7 +2201,7 @@ export function createMiBarrioIA(context = {}) {
     }
 
     async function refrescarWhatsapp() {
-        if (!inboxEndpoint) return;
+        if (!inboxEndpoint || eliminandoTodas || cambiandoTodasIA !== null) return;
         if (whatsapp.cargandoLista || whatsapp.cargandoChat || cambiandoIA.size) return;
         const user = context.auth && context.auth.currentUser;
         if (!user || typeof user.getIdToken !== 'function') {
@@ -2319,6 +2346,135 @@ export function createMiBarrioIA(context = {}) {
             eliminandoChats.delete(id);
             renderWhatsapp();
         }
+    }
+
+    const ELIMINAR_TODAS_AVISO = '¿Eliminar TODAS las conversaciones de Mi Barrio IA?\n\n' +
+        'Se borra de nuestra IA todo el historial, el pedido pendiente y los borradores de cada cliente de la lista.\n' +
+        'WhatsApp no se modifica.\n\n' +
+        'Sirve cuando la bandeja se llena y el asistente deja de leer los mensajes.\n' +
+        'Si un cliente vuelve a escribir, el asistente lo toma como un pedido nuevo, sin historial.';
+
+    // Borra de Mi Barrio IA todas las conversaciones de la lista con el mismo
+    // borrado del botón «Eliminar» de cada chat. Es la salida rápida cuando la
+    // bandeja se llena de pendientes y la IA deja de atender (historial_extenso).
+    async function eliminarTodasConversaciones() {
+        if (!inboxEndpoint || eliminandoTodas || cambiandoTodasIA !== null ||
+            whatsapp.cargandoLista || whatsapp.cargandoChat) return false;
+        const user = context.auth && context.auth.currentUser;
+        if (!user || typeof user.getIdToken !== 'function') {
+            setWaStatus('Iniciá sesión como administrador para eliminar las conversaciones.', 'warn');
+            renderAsistente();
+            return false;
+        }
+        const ids = whatsapp.lista.map(item => String(item && item.id || '')).filter(id => WA_CONV_ID.test(id));
+        if (!ids.length) {
+            setWaStatus('No hay conversaciones para eliminar.', 'warn');
+            renderAsistente();
+            return false;
+        }
+        if (typeof win.confirm === 'function' &&
+            !win.confirm(ELIMINAR_TODAS_AVISO + '\n\nConversaciones a borrar: ' + ids.length + '.')) return false;
+        eliminandoTodas = true;
+        let borradas = 0;
+        const fallidos = [];
+        renderAsistente();
+        for (let i = 0; i < ids.length; i++) {
+            const id = ids[i];
+            eliminandoChats.add(id);
+            setWaStatus(`Eliminando conversaciones… ${i + 1}/${ids.length}`, 'loading');
+            renderAsistente();
+            try {
+                await llamarInbox({ accion: 'eliminar', conversacionId: id }, { timeoutMs: 45000 });
+                whatsapp.lista = whatsapp.lista.filter(item => !item || String(item.id) !== id);
+                if (whatsapp.viendo && whatsapp.viendo.id === id) whatsapp.viendo = null;
+                if (whatsapp.contexto && whatsapp.contexto.conversacionId === id) {
+                    whatsapp.contexto = null;
+                    if (input.dataset) delete input.dataset.mbiaOrigen;
+                }
+                if (state.whatsappPedido && state.whatsappPedido.conversacionId === id) state.whatsappPedido = null;
+                if (state.atencionSugerencia && state.atencionSugerencia.conversacionId === id) state.atencionSugerencia = null;
+                if (asistenteConversacionId === id) asistenteConversacionId = null;
+                olvidarWhatsappGuardado(storage, id);
+                quitarMarcaPendienteWhatsapp(storage, id);
+                borradas++;
+            } catch (e) {
+                fallidos.push((e && e.message ? e.message : 'Error desconocido') + ' (+' + id + ')');
+            } finally {
+                eliminandoChats.delete(id);
+            }
+        }
+        eliminandoTodas = false;
+        atencion.seleccionadaId = null;
+        atencion.edicion = '';
+        $('mbia-asistente-empty').innerHTML = asistenteEmptyHtml;
+        if (!soloManual) await cargarAtencion({ silencioso: true });
+        await refrescarWhatsapp();
+        if (fallidos.length) {
+            setWaStatus(`Se eliminaron ${borradas} de ${ids.length} conversaciones. Fallaron ${fallidos.length}: ${fallidos[0]}`, 'warn');
+        } else {
+            setWaStatus(`Se eliminaron ${borradas} conversaci${borradas === 1 ? 'ón' : 'ones'}. WhatsApp quedó igual: si el cliente vuelve a escribir, empieza de cero.`, 'ok');
+        }
+        renderAsistente();
+        return borradas > 0;
+    }
+
+    // Enciende o apaga la IA en todas las conversaciones de la lista, una por una,
+    // con la misma acción del interruptor de cada fila. No toca el interruptor
+    // general del asistente ni WhatsApp: solo la IA por conversación.
+    async function cambiarIATodas(activa) {
+        if (!inboxEndpoint || cambiandoTodasIA !== null || cambiandoIA.size) return false;
+        if (eliminandoTodas || whatsapp.cargandoLista || whatsapp.cargandoChat) return false;
+        const user = context.auth && context.auth.currentUser;
+        if (!user || typeof user.getIdToken !== 'function') {
+            setWaStatus('Iniciá sesión como administrador para cambiar la IA de las conversaciones.', 'warn');
+            renderAsistente();
+            return false;
+        }
+        const ids = whatsapp.lista.map(item => String(item && item.id || '')).filter(id => WA_CONV_ID.test(id));
+        if (!ids.length) {
+            setWaStatus('No hay conversaciones para cambiar.', 'warn');
+            renderAsistente();
+            return false;
+        }
+        const aviso = activa
+            ? `¿Activar la IA en las ${ids.length} conversaciones de la lista?\n\n` +
+                'Cada conversación queda habilitada para responder sola los mensajes nuevos, con contexto nuevo.\n' +
+                'No cambia el interruptor general del asistente.\n' +
+                'Funciona con el TPV abierto y sesión de administrador.'
+            : `¿Apagar la IA en las ${ids.length} conversaciones de la lista?\n\n` +
+                'Dejan de responderse solas los mensajes nuevos hasta que la vuelvas a activar.\n' +
+                'WhatsApp no se modifica.';
+        if (typeof win.confirm === 'function' && !win.confirm(aviso)) return false;
+        cambiandoTodasIA = activa ? 'activar' : 'desactivar';
+        let cambiadas = 0;
+        const fallidos = [];
+        renderAsistente();
+        for (let i = 0; i < ids.length; i++) {
+            const id = ids[i];
+            cambiandoIA.add(id);
+            setWaStatus(`${activa ? 'Activando' : 'Apagando'} IA… ${i + 1}/${ids.length}`, 'loading');
+            renderAsistente();
+            try {
+                const data = await llamarInbox({ accion: 'atencion_conversacion', conversacionId: id, iaActiva: activa });
+                const item = whatsapp.lista.find(entry => entry && entry.id === id);
+                if (item) item.iaActiva = data.conversacion?.iaActiva === true;
+                cambiadas++;
+            } catch (e) {
+                fallidos.push((e && e.message ? e.message : 'Error desconocido') + ' (+' + id + ')');
+            } finally {
+                cambiandoIA.delete(id);
+            }
+        }
+        cambiandoTodasIA = null;
+        await cargarAtencion({ silencioso: true });
+        await refrescarWhatsapp();
+        if (fallidos.length) {
+            setWaStatus(`Se ${activa ? 'activó' : 'apagó'} la IA en ${cambiadas} de ${ids.length} conversaciones. Fallaron ${fallidos.length}: ${fallidos[0]}`, 'warn');
+        } else {
+            setWaStatus(`IA ${activa ? 'activada' : 'apagada'} en ${cambiadas} conversaci${cambiadas === 1 ? 'ón' : 'ones'}. El interruptor general quedó igual.`, 'ok');
+        }
+        renderAsistente();
+        return cambiadas > 0;
     }
 
     function usarConversacionWhatsappIA() {
@@ -3046,6 +3202,9 @@ export function createMiBarrioIA(context = {}) {
         void refrescarWhatsapp();
         return cargarAtencion({ silencioso: true });
     });
+    $('mbia-asistente-eliminar-todas')?.addEventListener('click', () => eliminarTodasConversaciones());
+    $('mbia-asistente-ia-activar')?.addEventListener('click', () => cambiarIATodas(true));
+    $('mbia-asistente-ia-desactivar')?.addEventListener('click', () => cambiarIATodas(false));
     $('mbia-asistente-search')?.addEventListener('input', renderAsistente);
     asistentePanel?.addEventListener('click', event => {
         const filter = event.target.closest?.('[data-mbia-auto-filter]');
