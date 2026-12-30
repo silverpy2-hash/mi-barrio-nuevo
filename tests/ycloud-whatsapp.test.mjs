@@ -2117,7 +2117,9 @@ test('automática: agrupa 2,5 segundos sin sumar espera innecesaria ni repetir C
     f.advance(1);
     assert.equal((await f.turno()).estado, 'respuesta_preparada');
     assert.match(f.calls.ai[0].body.system, /una o dos frases breves/);
-    assert.match(f.calls.ai[0].body.system, /no lo redirijas ni insistas/);
+    assert.match(f.calls.ai[0].body.system, /compartí siempre los DOS enlaces oficiales/);
+    assert.match(f.calls.ai[0].body.system, /https:\/\/wa\.me\/p\/29581804318147033\/595986945445/);
+    assert.match(f.calls.ai[0].body.system, /no repitas los enlaces en cada respuesta/);
     assert.match(f.calls.ai[0].body.system, /una sola pregunta breve/);
     assert.equal((await f.turno()).estado, 'respondida');
     assert.equal(f.calls.ai.length, 1);

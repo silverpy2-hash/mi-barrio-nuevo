@@ -188,6 +188,47 @@ async function procesarTrabajo(fb, { fetchFn, env, now }, job, token) {
         if (!cleared) return 'mensajes_nuevos';
     }
     const pending = active.filter(m => m.estado === 'pendiente' && m.rol === 'cliente');
+    // Consulta inicial: saludo ("hola", "buenas", "buen día") o pedido de
+    // carta/menú. Respuesta fija y local con los DOS enlaces oficiales, sin
+    // llamar al modelo y sin consumir cupo. La bienvenida solo va en el primer
+    // contacto (o si es un saludo); con conversación previa, solo los enlaces.
+    // Nunca toca pedidos ni pedido_web.
+    const tipoConsulta = ai.clasificarConsultaInicial(pending);
+    if (tipoConsulta) {
+        const localDoc = await db.getDocument(fb, ai.LOCAL_PATH, { fetchFn });
+        const conBienvenida = tipoConsulta === 'saludo' || !ai.hayConversacionPrevia(active, pending);
+        const saludoId = ai.sugerenciaIdPara(id, [conv.iaGeneracion, ...pending.map(m => m.id)]);
+        const saludo = {
+            conversacionId: id,
+            clienteNombre: conv.clienteNombre || null,
+            clienteTelefono: conv.clienteTelefono,
+            mensajeIds: pending.map(m => m.id),
+            mensajesTexto: pending.map(m => db.cleanText(m.contenido, 500)),
+            respuesta: ai.respuestaConsultaInicial({ localDoc, conBienvenida }),
+            aclaracion: conBienvenida
+                ? 'Consulta inicial (saludo o carta): se respondió con los enlaces oficiales.'
+                : 'La conversación ya estaba en curso: se enviaron los enlaces sin repetir la bienvenida.',
+            faltantes: [],
+            bloqueantes: [],
+            pedido: null,
+            estado: 'pendiente',
+            automatica: true,
+            diaAtencion: contextoChat.dia,
+            contextoCerradoEn: Number(conv.iaPedidoCerradoEn) || 0,
+            iaGeneracion: conv.iaGeneracion,
+            creadoEn: now(),
+            actualizadoEn: now(),
+            modelo: 'saludo-local',
+            proveedor: 'local',
+            uso: null,
+        };
+        const estadoSaludo = await guardarResultado(fb, fetchFn, saludoId, saludo, null, now);
+        if (estadoSaludo === 'cancelada') {
+            await terminar(fb, fetchFn, job, token, 'respuesta_cancelada');
+            return 'respuesta_cancelada';
+        }
+        return 'respuesta_preparada';
+    }
     const relevant = pending.filter(m => ai.clasificarMensaje(m).tipo === 'relevante');
     if (!relevant.length) {
         await terminar(fb, fetchFn, job, token, 'sin_respuesta', pending);
