@@ -126,6 +126,8 @@ function summaryConversation(doc) {
         telefono: cleanText(String(doc.clienteTelefono || ''), 30) || ('+' + doc.id),
         pendientes,
         iaActiva: doc.iaActiva === true,
+        // Distingue «nunca tocada» (sin campo) de «apagada a mano» (false).
+        iaConfigurada: typeof doc.iaActiva === 'boolean',
         iaEstado: cleanText(String(doc.iaEstado || ''), 60),
         iaPedidoListo: /^[a-f0-9]{64}$/.test(doc.iaPedidoListo || '') ? doc.iaPedidoListo : null,
         iaPedidoWebPendiente: doc.iaPedidoWebPendiente === true && pendientes > 0,

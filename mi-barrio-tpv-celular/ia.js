@@ -1084,6 +1084,7 @@ export function createMiBarrioIA(context = {}) {
                                 <span>IA en todas:</span>
                                 <button type="button" id="mbia-asistente-ia-activar" class="mbia-btn mbia-btn-ghost mbia-btn-small" title="Activa la IA en cada conversación de la lista, con contexto nuevo. No cambia el interruptor general.">Activar</button>
                                 <button type="button" id="mbia-asistente-ia-desactivar" class="mbia-btn mbia-btn-ghost mbia-btn-small" title="Apaga la IA en cada conversación de la lista. WhatsApp no se modifica.">Desactivar</button>
+                                <label class="mbia-auto-default" title="Enciende la IA sola en las conversaciones que nunca activaste ni apagaste a mano. Si apagás una a mano, queda apagada."><input type="checkbox" id="mbia-asistente-ia-default" role="switch"> IA por defecto</label>
                             </div>
                             <div class="mbia-auto-filters" role="group" aria-label="Filtrar conversaciones">
                                 <button type="button" data-mbia-auto-filter="todas" aria-pressed="true">Todas</button><button type="button" data-mbia-auto-filter="activas" aria-pressed="false">IA activa</button><button type="button" data-mbia-auto-filter="revision" aria-pressed="false">Para revisar</button>
@@ -1160,6 +1161,15 @@ export function createMiBarrioIA(context = {}) {
     let asistenteConversacionId = null;
     let eliminandoTodas = false;
     let cambiandoTodasIA = null; // null | 'activar' | 'desactivar'
+    // Preferencia local del TPV: encender la IA sola en las conversaciones que
+    // nunca fueron activadas ni apagadas a mano.
+    const IA_DEFECTO_KEY = 'mbiaAsistenteIADefecto';
+    let iaPorDefecto = false;
+    try {
+        iaPorDefecto = String(storage && typeof storage.getItem === 'function'
+            ? storage.getItem(IA_DEFECTO_KEY) : '') === '1';
+    } catch (e) { iaPorDefecto = false; }
+    let aplicandoIADefecto = false;
     let asistenteTimer = null;
     let autoTimer = null;
     let autoEpoch = 0;
@@ -1240,6 +1250,11 @@ export function createMiBarrioIA(context = {}) {
         if (desactivarTodasBoton) {
             desactivarTodasBoton.disabled = bloqueoLoteIA;
             desactivarTodasBoton.textContent = cambiandoTodasIA === 'desactivar' ? 'Desactivando…' : 'Desactivar';
+        }
+        const iaPorDefectoControl = $('mbia-asistente-ia-default');
+        if (iaPorDefectoControl) {
+            iaPorDefectoControl.checked = iaPorDefecto;
+            iaPorDefectoControl.disabled = eliminandoTodas || whatsapp.cargandoLista;
         }
         $('mbia-asistente-empty').hidden = !!sugerenciaSeleccionada();
         asistenteList.innerHTML = list.length ? list.map(item => {
@@ -2186,7 +2201,10 @@ export function createMiBarrioIA(context = {}) {
             const data = await llamarInbox({ accion: 'atencion_conversacion', conversacionId: id, iaActiva: activa });
             if (rev !== whatsappRevision || context.auth?.currentUser?.uid !== user?.uid) return;
             const item = whatsapp.lista.find(item => item.id === id);
-            if (item) item.iaActiva = data.conversacion?.iaActiva === true;
+            if (item) {
+                item.iaActiva = data.conversacion?.iaActiva === true;
+                item.iaConfigurada = true;
+            }
             setWaStatus(activa
                 ? 'IA activada para mensajes nuevos mientras el TPV esté abierto con sesión admin y el interruptor general habilitado.'
                 : (data.envioEnCurso
@@ -2231,6 +2249,7 @@ export function createMiBarrioIA(context = {}) {
                 whatsapp.cargandoLista = false;
                 renderWhatsapp();
                 updateBusy();
+                if (iaPorDefecto) void aplicarIADefecto();
             }
         }
     }
@@ -2457,7 +2476,10 @@ export function createMiBarrioIA(context = {}) {
             try {
                 const data = await llamarInbox({ accion: 'atencion_conversacion', conversacionId: id, iaActiva: activa });
                 const item = whatsapp.lista.find(entry => entry && entry.id === id);
-                if (item) item.iaActiva = data.conversacion?.iaActiva === true;
+                if (item) {
+                    item.iaActiva = data.conversacion?.iaActiva === true;
+                    item.iaConfigurada = true;
+                }
                 cambiadas++;
             } catch (e) {
                 fallidos.push((e && e.message ? e.message : 'Error desconocido') + ' (+' + id + ')');
@@ -2475,6 +2497,40 @@ export function createMiBarrioIA(context = {}) {
         }
         renderAsistente();
         return cambiadas > 0;
+    }
+
+    // Enciende la IA en las conversaciones que nunca fueron tocadas a mano
+    // (sin iaActiva guardado). Las que el operador apagó explícitamente tienen
+    // iaActiva:false y quedan apagadas para siempre.
+    async function aplicarIADefecto() {
+        if (!inboxEndpoint || soloManual || !iaPorDefecto || aplicandoIADefecto) return;
+        if (cambiandoTodasIA !== null || eliminandoTodas || cambiandoIA.size) return;
+        if (whatsapp.cargandoLista || whatsapp.cargandoChat) return;
+        const nuevas = whatsapp.lista.filter(item => item && item.iaConfigurada === false &&
+            WA_CONV_ID.test(String(item.id || ''))).slice(0, 10);
+        if (!nuevas.length) return;
+        aplicandoIADefecto = true;
+        let activadas = 0;
+        try {
+            for (const item of nuevas) {
+                const id = String(item.id);
+                cambiandoIA.add(id);
+                try {
+                    const data = await llamarInbox({ accion: 'atencion_conversacion', conversacionId: id, iaActiva: true });
+                    item.iaActiva = data.conversacion?.iaActiva === true;
+                    item.iaConfigurada = true;
+                    if (item.iaActiva) activadas++;
+                } catch (e) { /* se reintenta en la próxima actualización */ } finally {
+                    cambiandoIA.delete(id);
+                }
+            }
+            if (activadas) {
+                setWaStatus(`IA activada por defecto en ${activadas} conversaci${activadas === 1 ? 'ón' : 'ones'} sin tocar.`, 'ok');
+            }
+        } finally {
+            aplicandoIADefecto = false;
+            renderAsistente();
+        }
     }
 
     function usarConversacionWhatsappIA() {
@@ -3205,6 +3261,19 @@ export function createMiBarrioIA(context = {}) {
     $('mbia-asistente-eliminar-todas')?.addEventListener('click', () => eliminarTodasConversaciones());
     $('mbia-asistente-ia-activar')?.addEventListener('click', () => cambiarIATodas(true));
     $('mbia-asistente-ia-desactivar')?.addEventListener('click', () => cambiarIATodas(false));
+    $('mbia-asistente-ia-default')?.addEventListener('change', event => {
+        iaPorDefecto = event.target?.checked === true;
+        try {
+            if (storage && typeof storage.setItem === 'function') {
+                storage.setItem(IA_DEFECTO_KEY, iaPorDefecto ? '1' : '0');
+            }
+        } catch (e) { /* sin almacenamiento: vale solo para esta sesión */ }
+        setWaStatus(iaPorDefecto
+            ? 'IA por defecto activada: se enciende sola en las conversaciones que nunca activaste ni apagaste a mano.'
+            : 'IA por defecto desactivada. Las conversaciones quedan como están.', iaPorDefecto ? 'ok' : 'none');
+        if (iaPorDefecto) void aplicarIADefecto();
+        renderAsistente();
+    });
     $('mbia-asistente-search')?.addEventListener('input', renderAsistente);
     asistentePanel?.addEventListener('click', event => {
         const filter = event.target.closest?.('[data-mbia-auto-filter]');

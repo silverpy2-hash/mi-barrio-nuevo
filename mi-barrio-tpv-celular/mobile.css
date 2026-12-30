@@ -2139,6 +2139,8 @@ body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-review { min-width: 0; borde
 body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-review { min-height: 350px; padding: 16px; }
 body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-search { display: grid; gap: 6px; padding: 16px 16px 10px; color: #67717f; font-size: 11px; font-weight: 700; }
 body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-bulk { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 0 16px 10px; color: #67717f; font-size: 11px; font-weight: 700; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-default { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-default input { width: 16px; height: 16px; margin: 0; }
 body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-search input { box-sizing: border-box; width: 100%; padding: 10px 12px; border: 1px solid #e1e5eb; border-radius: 10px; background: #f8f9fb; color: #20252d; font-size: 16px; }
 body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-filters { display: flex; gap: 5px; flex-wrap: wrap; padding: 0 16px 12px; border-bottom: 1px solid #edf0f3; }
 body.tpv-mobile-ui #mbia-asistente-panel .mbia-auto-filters button { min-height: 32px; padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; color: #68717d; font-size: 12px; cursor: pointer; }
