@@ -241,7 +241,7 @@ async function procesarTrabajo(fb, { fetchFn, env, now }, job, token) {
     const sugerenciaId = ai.sugerenciaIdPara(id, [conv.iaGeneracion, ...relevant.map(m => m.id)]);
     const [menu, local, mesas] = await Promise.all(['menu', 'local', 'mesas'].map(name =>
         db.getDocument(fb, `config/${name}`, { fetchFn })));
-    const contexto = ai.construirContextoNegocio(menu, local, mesas);
+    const contexto = ai.construirContextoNegocio(menu, local, mesas, now());
     if (!contexto.ok) {
         await terminar(fb, fetchFn, job, token, 'menu_invalido');
         return 'menu_invalido';
