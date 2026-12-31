@@ -57,6 +57,9 @@ const CLAIM_STALE_MS = 5 * 60 * 1000;
 const MAX_TRANSCRIPCION_CHARS = 12000;
 const MAX_RESPUESTA_CHARS = 1200;
 const MAX_MENSAJES_POR_CORRIDA = 120;
+// Mensajes que se leen de cada conversación por turno. Firestore cobra por
+// documento devuelto: 80 cubre un pedido completo y evita leer 200.
+const MAX_MENSAJES_CONTEXTO = 80;
 const MAX_CONVERSACIONES_POR_CORRIDA = 20;
 const MAX_IA_POR_CORRIDA = 15;
 const VENTANA_24H_MS = 24 * 60 * 60 * 1000;
@@ -1118,7 +1121,7 @@ async function leerMensajesConversacion(fb, fetchFn, conversacionId) {
     const docs = await runQuery(fb, `${CONVERSATIONS}/${conversacionId}`, {
         from: [{ collectionId: MESSAGES }],
         orderBy: [{ field: { fieldPath: 'fechaMs' }, direction: 'DESCENDING' }],
-        limit: 200,
+        limit: MAX_MENSAJES_CONTEXTO,
     }, { fetchFn });
     return docs.reverse().map(normalizarMensajeDoc).filter(message => message.id);
 }
@@ -2085,6 +2088,7 @@ module.exports = {
         permisoAutomatico,
         diaAtencion, contextoAutomatico,
         esSaludoSimple, esConsultaCarta, clasificarConsultaInicial, hayConversacionPrevia, respuestaConsultaInicial,
+        MAX_MENSAJES_CONTEXTO,
         LOCAL_PATH,
         CORTE_CONTEXTO_MS,
     },

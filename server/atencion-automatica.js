@@ -176,7 +176,7 @@ async function procesarTrabajo(fb, { fetchFn, env, now }, job, token) {
         return 'pedido_web';
     }
     if (conv.iaPedidoWebPendiente) {
-        if (active.length === 200) {
+        if (active.length === ai.MAX_MENSAJES_CONTEXTO) {
             await terminar(fb, fetchFn, job, token, 'revision_humana');
             return 'revision_humana';
         }
@@ -234,7 +234,7 @@ async function procesarTrabajo(fb, { fetchFn, env, now }, job, token) {
         await terminar(fb, fetchFn, job, token, 'sin_respuesta', pending);
         return 'sin_respuesta';
     }
-    if (pending.length > MAX_MENSAJES || (active.length === 200 && active[0].estado === 'pendiente')) {
+    if (pending.length > MAX_MENSAJES || (active.length === ai.MAX_MENSAJES_CONTEXTO && active[0].estado === 'pendiente')) {
         await terminar(fb, fetchFn, job, token, 'historial_extenso');
         return 'historial_extenso';
     }
