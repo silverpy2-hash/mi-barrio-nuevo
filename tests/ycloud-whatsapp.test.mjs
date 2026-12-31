@@ -435,7 +435,7 @@ function echoPayload({
     };
 }
 
-function seedConversation(store, id, { nombre = 'Ana Pérez', mensajes = [] } = {}) {
+function seedConversation(store, id, { nombre = 'Ana Pérez', mensajes = [], iaPedidoWebPendiente = false } = {}) {
     const last = mensajes[mensajes.length - 1] || null;
     store.seed(`${CONVERSATIONS}/${id}`, {
         clienteTelefono: '+' + id,
@@ -446,6 +446,7 @@ function seedConversation(store, id, { nombre = 'Ana Pérez', mensajes = [] } = 
         ultimoTipo: last?.tipo || 'text',
         ultimoRol: last?.rol || 'cliente',
         ultimoFechaMs: last?.fechaMs || 0,
+        ...(iaPedidoWebPendiente ? { iaPedidoWebPendiente: true } : {}),
     });
     for (const message of mensajes) {
         store.seed(`${CONVERSATIONS}/${id}/${MESSAGES}/${message.id}`, message);
@@ -1554,8 +1555,11 @@ test('atención IA: reutiliza el proveedor Anthropic configurado en el servidor'
 test('atención IA: listar devuelve configuración, consumo, sugerencias y pedidos web prioritarios', async () => {
     const store = createFakeFirestore();
     seedAtencionConfig(store, { config: { activa: true, limiteMensual: 35 } });
+    // El webhook marca iaPedidoWebPendiente al recibir el encabezado; la lista
+    // prioritaria usa esa marca en vez de releer los mensajes.
     seedConversation(store, '595981123456', {
         nombre: 'Ana Pérez',
+        iaPedidoWebPendiente: true,
         mensajes: [storedText('m1', 'NUEVO PEDIDO - MI BARRIO\nPedido web #12', 5000)],
     });
     seedConversation(store, '595981777777', {
@@ -1590,7 +1594,7 @@ test('atención IA: listar devuelve configuración, consumo, sugerencias y pedid
     assert.equal(listed.body.sugerencias[0].pedido.accion, 'pedido');
     assert.equal(listed.body.pedidosWeb.length, 1);
     assert.equal(listed.body.pedidosWeb[0].conversacionId, '595981123456');
-    assert.equal(listed.body.pedidosWeb[0].mensajeId, 'm1');
+    assert.equal(listed.body.pedidosWeb[0].mensajeId, null);
     assert.equal(listed.body.pedidosWeb[0].nombre, 'Ana Pérez');
     assert.equal(listed.body.pedidosWeb[0].telefono, '+595981123456');
     assert.match(listed.body.pedidosWeb[0].texto, /NUEVO PEDIDO - MI BARRIO/);

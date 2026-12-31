@@ -1212,10 +1212,12 @@ export function createMiBarrioIA(context = {}) {
         if (automatico && inboxEndpoint && state.open) {
             void refrescarWhatsapp();
             void cargarAtencion({ silencioso: true });
+            // 120 s: cada refresco lee 60 conversaciones de Firestore. La IA no
+            // depende de esto (el worker responde en segundos); es solo la vista.
             if (typeof win.setInterval === 'function') asistenteTimer = win.setInterval(() => {
                 if (!state.open || atencionBusy() || cambiandoTodasIA !== null || cambiandoIA.size || whatsapp.cargandoLista || whatsapp.cargandoChat) return;
                 void refrescarWhatsapp();
-            }, 30000);
+            }, 120000);
         }
     }
 
@@ -1327,7 +1329,9 @@ export function createMiBarrioIA(context = {}) {
                 if (!cambiandoIA.size && !pausada) void crearPedidoAutomatico();
             } catch (error) {
                 if (epoch === autoEpoch) {
-                    $('mbia-auto-status').textContent = 'Conexión interrumpida. La atención queda guardada, sin reenvíos inciertos.';
+                    $('mbia-auto-status').textContent = error && error.code === 'RESOURCE_EXHAUSTED'
+                        ? 'Cuota diaria de Firestore agotada: se restablece cerca de las 05:00. Los mensajes quedan guardados.'
+                        : 'Conexión interrumpida. La atención queda guardada, sin reenvíos inciertos.';
                     $('mbia-auto-status').dataset.state = 'error';
                 }
                 delay = 30000;

@@ -334,10 +334,12 @@ async function tick(fb, { fetchFn = globalThis.fetch, env = process.env, now = D
     if (!(await atencion.leerConfig(fb, fetchFn)).activa) return { estado: 'atencion_inactiva' };
     const jobs = (await db.runQuery(fb, '', {
         from: [{ collectionId: COLA }],
-        where: { fieldFilter: { field: { fieldPath: 'activa' }, op: 'EQUAL', value: { booleanValue: true } } },
+        // Filtra por trabajo pendiente: en reposo la consulta no devuelve nada y
+        // no se paga una lectura por cada conversación con IA activa.
+        where: { fieldFilter: { field: { fieldPath: 'pendiente' }, op: 'EQUAL', value: { booleanValue: true } } },
         limit: 100,
     }, { fetchFn }))
-        .filter(job => job && job.pendiente === true && job.disponibleEn <= now())
+        .filter(job => job && job.activa === true && job.disponibleEn <= now())
         .sort((a, b) => a.disponibleEn - b.disponibleEn);
     if (!jobs.length) return { estado: 'sin_trabajo' };
     const token = crypto.randomUUID();

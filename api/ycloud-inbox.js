@@ -161,7 +161,8 @@ async function listar(fb, fetchFn) {
     const docs = await runQuery(fb, '', {
         from: [{ collectionId: CONVERSATIONS }],
         orderBy: [{ field: { fieldPath: 'ultimoFechaMs' }, direction: 'DESCENDING' }],
-        limit: 100,
+        // El panel muestra 50: pedir 100 era pagar el doble de lecturas por refresco.
+        limit: 60,
     }, { fetchFn });
     const conversaciones = docs
         .map(summaryConversation)
@@ -491,11 +492,16 @@ async function handler(req, res) {
         else return json(res, 400, { ok: false, error: 'Acción inválida.' });
         return json(res, result.status, result.body);
     } catch (error) {
+        // Cuota de Firestore agotada: decirlo claro en vez del mensaje genérico.
+        const sinCuota = !!error && (error.code === 'RESOURCE_EXHAUSTED' || error.status === 429);
         console.error('[ycloud-inbox]', error.status || 502, error.code || error.message || 'error');
-        return json(res, error.status >= 400 && error.status < 600 ? error.status : 503, {
+        return json(res, sinCuota ? 429 : (error.status >= 400 && error.status < 600 ? error.status : 503), {
             ok: false,
             ...(error.code ? { code: error.code } : {}),
-            error: error.publicMessage || 'No se pudo completar la operación con WhatsApp. Probá de nuevo.',
+            error: sinCuota
+                ? 'Se agotó la cuota diaria de Firestore. Se restablece cerca de las 05:00 (hora de Paraguay). ' +
+                    'Evitá abrir y actualizar el Asistente hasta entonces.'
+                : (error.publicMessage || 'No se pudo completar la operación con WhatsApp. Probá de nuevo.'),
         });
     }
 }

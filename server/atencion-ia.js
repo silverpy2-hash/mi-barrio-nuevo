@@ -1123,29 +1123,37 @@ async function leerMensajesConversacion(fb, fetchFn, conversacionId) {
     return docs.reverse().map(normalizarMensajeDoc).filter(message => message.id);
 }
 
+// Coste: 1 lectura por conversación marcada. El webhook ya deja
+// iaPedidoWebPendiente cuando llega el encabezado del pedido web; releer hasta
+// 200 mensajes de 12 chats (≈2.400 lecturas por refresco) no hace falta.
 async function detectarPedidosWeb(fb, fetchFn) {
-    const conversations = await conversacionesConPendientes(fb, fetchFn, 12);
-    const result = [];
-    for (const doc of conversations) {
-        const conv = resumenConversacion(doc);
-        if (!conv.id) continue;
-        let messages;
-        try { messages = await leerMensajesConversacion(fb, fetchFn, conv.id); }
-        catch (e) { continue; }
-        for (const message of messages) {
-            if (message.estado !== 'pendiente') continue;
-            if (clasificarMensaje(message).tipo !== 'pedido_web') continue;
-            result.push({
+    const docs = await runQuery(fb, '', {
+        from: [{ collectionId: CONVERSATIONS }],
+        where: {
+            fieldFilter: {
+                field: { fieldPath: 'iaPedidoWebPendiente' },
+                op: 'EQUAL',
+                value: { booleanValue: true },
+            },
+        },
+        limit: 25,
+    }, { fetchFn });
+    return docs
+        .map(doc => {
+            const conv = resumenConversacion(doc);
+            if (!conv.id || !(Number(doc.pendientes) > 0)) return null;
+            return {
                 conversacionId: conv.id,
                 nombre: conv.nombre,
                 telefono: conv.telefono,
-                mensajeId: message.id,
-                texto: cleanText(message.contenido, 500),
-                fechaMs: message.fechaMs,
-            });
-        }
-    }
-    return result.sort((a, b) => (b.fechaMs || 0) - (a.fechaMs || 0)).slice(0, 50);
+                mensajeId: null,
+                texto: cleanText(String(conv.ultimoMensaje || ''), 500) || 'Nuevo pedido web',
+                fechaMs: conv.ultimoFechaMs,
+            };
+        })
+        .filter(Boolean)
+        .sort((a, b) => (b.fechaMs || 0) - (a.fechaMs || 0))
+        .slice(0, 50);
 }
 
 function serializarSugerencia(doc, nowMs = Date.now()) {
