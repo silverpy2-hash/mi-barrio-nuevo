@@ -1212,12 +1212,9 @@ export function createMiBarrioIA(context = {}) {
         if (automatico && inboxEndpoint && state.open) {
             void refrescarWhatsapp();
             void cargarAtencion({ silencioso: true });
-            // 120 s: cada refresco lee 60 conversaciones de Firestore. La IA no
-            // depende de esto (el worker responde en segundos); es solo la vista.
-            if (typeof win.setInterval === 'function') asistenteTimer = win.setInterval(() => {
-                if (!state.open || atencionBusy() || cambiandoTodasIA !== null || cambiandoIA.size || whatsapp.cargandoLista || whatsapp.cargandoChat) return;
-                void refrescarWhatsapp();
-            }, 120000);
+            // Sin refresco por reloj: cada refresco lee 60 conversaciones y el
+            // worker ya refresca la lista cuando procesa algo (ver turno()). El
+            // intervalo de 120 s gastaba ~1.800 lecturas/hora sin novedades.
         }
     }
 
